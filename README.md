@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/media/megawren-logo-named.png" width="144" height="144" alt="Megawren terminal logo">
+  <picture><img src="docs/media/megawren-logo-named.png" width="144" height="144" alt="Megawren terminal logo"></picture>
 </p>
 
 # Megawren - MEGA terminal client (tui) for macOS and Linux
@@ -16,7 +16,7 @@ Megawren is a MEGA terminal client for MEGA on macOS 15 or later and Linux. It u
 - Preview text files and images on request.
 - Use `ls`, `get`, `put`, `mkdir`, `mv`, `cp`, and `rm` in scripts. `ls --json` gives a machine-readable listing.
 
-[![Signing in with a six-digit authenticator code, uploading Coast walk.mp4 with progress in the sidebar, and downloading the video to the local Downloads folder.](docs/media/megawren.gif)](docs/media/megawren.gif?raw=true)
+<picture><img src="docs/media/megawren.gif" alt="Signing in with a six-digit authenticator code, uploading Coast walk.mp4 with progress in the sidebar, and downloading the video to the local Downloads folder."></picture>
 
 ## Install
 
