@@ -315,8 +315,8 @@ jobs:
             archive=$(ls target/static-artifacts/*/megawren-*-"$cpu"-unknown-linux-musl.tar.gz)
             tar -xzf "$archive" -C target/image
             unpacked=target/image/$(basename "$archive" .tar.gz)
-            mkdir -p "$root/usr/bin" "$root/usr/share/doc/megawren" "$root/data" "$root/tmp"
-            chmod 1777 "$root/tmp"
+            mkdir -p "$root/usr/bin" "$root/usr/share/doc/megawren" "$root/data" "$root/work" "$root/tmp"
+            chmod 1777 "$root/data" "$root/tmp"
             mv "$unpacked/bin/megawren" "$root/usr/bin/"
             mv "$unpacked/LICENSE" "$unpacked/THIRD_PARTY_NOTICES.md" "$unpacked/licenses" "$root/usr/share/doc/megawren/"
             rm -rf "$unpacked"
@@ -326,7 +326,15 @@ jobs:
           docker buildx create --use
           docker buildx build --platform linux/amd64 --load -t megawren:test -f packaging/Dockerfile target/image
           docker run --rm megawren:test --version
+          test "$(docker image inspect megawren:test --format '{{.Config.WorkingDir}}')" = /work
           docker run --rm -v megawren-test:/data megawren:test status
+          # A non-root user creates its own private state in a new volume, and
+          # finds it valid on the next run.
+          mkdir -p "$RUNNER_TEMP/work"
+          for run in first second; do
+            out=$(docker run --rm --user 1000:1000 -v megawren-user:/data -v "$RUNNER_TEMP/work:/work" megawren:test ls 2>&1 || true)
+            echo "$out" | grep -q 'No saved login' || { echo "$run run: $out"; exit 1; }
+          done
           docker buildx build --platform linux/amd64,linux/arm64 -f packaging/Dockerfile target/image
       - name: Push to ghcr.io
         id: push
