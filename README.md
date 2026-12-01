@@ -26,13 +26,19 @@ Megawren is a MEGA terminal client for MEGA on macOS 15 or later and Linux. It u
 | Install script, macOS or Linux (including NAS) | `curl -fsSL https://def324.github.io/megawren/install.sh \| sh` |
 | Debian, Ubuntu, Raspberry Pi OS | `sudo apt install ./megawren_*.deb` after downloading the `.deb` |
 | Fedora, RHEL, openSUSE | `sudo dnf install ./megawren-*.rpm` after downloading the `.rpm` |
-| Docker or Podman | `docker run -it --rm -v megawren:/data ghcr.io/def324/megawren` |
+| Docker or Podman | `docker run -it --rm -v megawren:/data -v "$PWD:/work" ghcr.io/def324/megawren` |
 
 Packages and archives are on the [releases page](https://github.com/def324/megawren/releases/latest). The Linux builds are statically linked and need no system libraries, so they run on any x86-64 or ARM64 Linux, including NAS systems.
 
 **The install script** puts Megawren in `~/.local/bin` without `sudo` and checks the download's SHA-256 checksum. Run it again to upgrade. Pass `--version X.Y.Z` for a specific release or `--prefix DIR` to install elsewhere. Run it with `--help` for all options.
 
-**The container** keeps your saved login and file index in the `megawren` volume. Leave out `-it` to run commands from a script, for example `docker run --rm -v megawren:/data ghcr.io/def324/megawren ls /Reports`. To download into a folder on the host, mount it with `-v "$PWD:/downloads"` and pass `/downloads` as the destination.
+**The container** keeps your saved login and file index in the `megawren` volume, and works in the folder you mount at `/work`. `-v "$PWD:/work"` makes that the current folder, so downloads land there and uploads come from there. A container can't see your files without a mount, and downloads made without one disappear when it exits. To use the container like an installed `megawren`, add an alias to your shell profile:
+
+```sh
+alias megawren='docker run -it --rm -v megawren:/data -v "$PWD:/work" ghcr.io/def324/megawren'
+```
+
+The single quotes make the shell read `$PWD` each time, so the alias always mounts the folder you're in. Leave out `-it` in scripts. With Docker on Linux, add `--user "$(id -u):$(id -g)"` so new files belong to you instead of root, and start with a new volume if an older one was used without it. Docker Desktop and rootless Podman already give new files to your user.
 
 **An archive** works on its own. Extract it and run `bin/megawren`. On macOS, keep `bin/` and `lib/` together.
 
