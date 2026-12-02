@@ -538,10 +538,15 @@ fn run_account(mut args: Args, cancelled: Arc<AtomicBool>) -> Result<()> {
     if backend.authenticated && !backend.remembered {
         cancelled.store(false, Ordering::Relaxed);
         if let Err(e) = backend.revoke_on_exit() {
+            let e = cleanup_failure(
+                e,
+                "Could not end the temporary login",
+                " End it in MEGA's session settings.",
+            );
             if feedback::active() {
-                cleanup_error = Some(e.context("Could not end the temporary login"));
+                cleanup_error = Some(e);
             } else {
-                feedback::note(format!("Session revocation failed: {}", e));
+                feedback::note(e.to_string());
             }
         }
     }
@@ -551,10 +556,11 @@ fn run_account(mut args: Args, cancelled: Arc<AtomicBool>) -> Result<()> {
                 return Err(e);
             }
         } else {
+            let e = cleanup_failure(e, "Could not save the local index", "");
             if feedback::active() {
-                cleanup_error = Some(e.context("Could not save the local index"));
+                cleanup_error = Some(e);
             } else {
-                feedback::note(format!("Could not save local index: {}", e));
+                feedback::note(e.to_string());
             }
         }
     }
@@ -562,6 +568,13 @@ fn run_account(mut args: Args, cancelled: Arc<AtomicBool>) -> Result<()> {
         return Err(error);
     }
     result
+}
+/// The terminal shows only an error's outermost message, so the cause goes
+/// into it. The cause stays attached, which keeps Ctrl-C's exit code.
+fn cleanup_failure(e: anyhow::Error, what: &str, advice: &str) -> anyhow::Error {
+    let reason = format!("{e:#}");
+    let reason = reason.trim_end_matches('.').to_owned();
+    e.context(format!("{what}: {reason}.{advice}"))
 }
 fn main() {
     if let Err(e) = run(Args::parse()) {
@@ -573,5 +586,34 @@ fn main() {
         } else {
             1
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cleanup_failures_show_their_cause_and_keep_cancellation() {
+        let e = cleanup_failure(
+            anyhow::anyhow!("MEGA stopped responding while signing out"),
+            "Could not end the temporary login",
+            " End it in MEGA's session settings.",
+        );
+        assert_eq!(
+            error::message(&e),
+            "Could not end the temporary login: MEGA stopped responding while signing out. End it in MEGA's session settings."
+        );
+        let e = cleanup_failure(
+            anyhow::anyhow!("Disk full."),
+            "Could not save the local index",
+            "",
+        );
+        assert_eq!(e.to_string(), "Could not save the local index: Disk full.");
+        let e = cleanup_failure(
+            input::Cancelled.into(),
+            "Could not save the local index",
+            "",
+        );
+        assert!(e.downcast_ref::<input::Cancelled>().is_some());
     }
 }

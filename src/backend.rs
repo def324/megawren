@@ -298,7 +298,10 @@ impl Backend {
         self.revoke_with_timeout(Duration::from_secs(300))
     }
     pub fn revoke_on_exit(&mut self) -> Result<()> {
-        self.revoke_with_timeout(Duration::from_secs(2))
+        // After an idle session, ending it can need a new DNS lookup, TCP
+        // connection and TLS handshake, which take seconds behind container
+        // networking. Quitting while offline still ends within this limit.
+        self.revoke_with_timeout(Duration::from_secs(15))
     }
     fn revoke_with_timeout(&mut self, idle_limit: Duration) -> Result<()> {
         self.api().logout()?;

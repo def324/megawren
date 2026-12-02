@@ -68,6 +68,14 @@ impl Stage {
             Self::Trashing => "Moving to Rubbish Bin",
         }
     }
+    /// The label as it reads in the middle of a sentence.
+    fn during(self) -> String {
+        let mut chars = self.label().chars();
+        chars
+            .next()
+            .map(|first| first.to_lowercase().chain(chars).collect())
+            .unwrap_or_default()
+    }
     fn preparing_label(self) -> Option<&'static str> {
         match self {
             Self::LoadingCloud => Some("Opening cloud drive…"),
@@ -251,7 +259,7 @@ pub fn wait(
         let interrupted = cancel.load(Ordering::Relaxed);
         if event.done {
             if timed_out {
-                bail!("MEGA stopped responding while {stage}");
+                bail!("MEGA stopped responding while {}", stage.during());
             }
             if cancelling.is_some() || interrupted {
                 return Err(input::Cancelled.into());
@@ -268,7 +276,7 @@ pub fn wait(
             if interrupted {
                 return Err(input::Cancelled.into());
             }
-            bail!("MEGA stopped responding while {stage}");
+            bail!("MEGA stopped responding while {}", stage.during());
         }
         status.show(&event, cancelling.is_some(), Instant::now());
         std::thread::sleep(Duration::from_millis(50));
@@ -474,6 +482,12 @@ mod tests {
             self.requested = true;
             Ok(())
         }
+    }
+    #[test]
+    fn timeouts_name_the_stage_in_sentence_case() {
+        assert_eq!(Stage::SigningOut.during(), "signing out");
+        assert_eq!(Stage::LoadingCloud.during(), "loading cloud drive");
+        assert_eq!(Stage::Trashing.during(), "moving to Rubbish Bin");
     }
     #[test]
     fn interrupt_cancels_pending_work_and_returns_typed_error() {
