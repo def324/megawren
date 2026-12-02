@@ -114,6 +114,16 @@ fn redirected_commands_explain_setup_and_validate_inputs_before_unlocking() {
     let error = run(&["get", "/a", "https://mega.nz/file/synthetic#secretpart"]);
     assert!(error.contains("local directory"));
     assert!(!error.contains("secretpart"));
+    for link in [
+        "https://mega.nz/folder/root#secretpart/file/child",
+        "https://mega.nz/folder/root#secretpart/folder/child",
+        "https://mega.nz/folder/root!secretpart/file/child",
+        "https://mega.nz/folder/root/file/child#secretpart",
+    ] {
+        let error = run(&["get", link]);
+        assert!(error.contains("inside a shared folder"), "{error}");
+        assert!(!error.contains("secretpart"));
+    }
     let state = dir.join(".megawren");
     let session = state.join("session.enc");
     std::fs::write(&session, b"unused fixture").unwrap();

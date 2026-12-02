@@ -32,6 +32,40 @@ fn is_root(path: &str) -> bool {
     path.trim_matches('/').is_empty()
 }
 
+fn validate_public_link(link: &str) -> Result<()> {
+    let (target, key_length): (&str, usize) =
+        if let Some(rest) = link.strip_prefix("https://mega.nz/folder/") {
+            (rest, 22)
+        } else if let Some(rest) = link.strip_prefix("https://mega.nz/file/") {
+            (rest, 43)
+        } else {
+            anyhow::bail!("Invalid MEGA link");
+        };
+    let (location, key) = target
+        .split_once(['#', '!'])
+        .ok_or_else(|| anyhow::anyhow!("Missing MEGA link key"))?;
+    let handle = location.split('?').next().unwrap_or_default();
+    ensure!(
+        !handle.contains('/') && !key.contains(['/', '!', '?', '#']),
+        "Links to items inside a shared folder are unsupported. Use a direct public link to the intended file or folder."
+    );
+    let base64url = |s: &str| {
+        s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    };
+    let raw = key.trim_end_matches('=');
+    ensure!(
+        !link.contains(['\r', '\n', '\0'])
+            && handle.len() == 8
+            && base64url(handle)
+            && raw.len() == key_length
+            && base64url(raw)
+            && (key.len() == key_length || key.len() == key_length.next_multiple_of(4)),
+        "Invalid MEGA link"
+    );
+    Ok(())
+}
+
 fn destination(paths: &mut Vec<PathBuf>, default: &str) -> PathBuf {
     if paths.len() > 1 {
         paths.pop().unwrap()
@@ -78,12 +112,7 @@ impl Transfer {
                             sources.len() == 1,
                             "Download a public link in its own command."
                         );
-                        ensure!(
-                            !source.contains(['\r', '\n', '\0'])
-                                && (source.starts_with("https://mega.nz/file/")
-                                    || source.starts_with("https://mega.nz/folder/")),
-                            "Invalid MEGA link"
-                        );
+                        validate_public_link(source)?;
                     } else {
                         remote_path(source)?;
                     }
@@ -158,6 +187,22 @@ impl Transfer {
                 Some(&sources[0])
             }
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod public_link_tests {
+    use super::validate_public_link;
+
+    #[test]
+    fn direct_links_accept_tracking_queries_and_padded_or_unpadded_keys() {
+        for link in [
+            "https://mega.nz/folder/abcdefgh#abcdefghijklmnopqrstuv",
+            "https://mega.nz/folder/abcdefgh?utm_source=x#abcdefghijklmnopqrstuv==",
+            "https://mega.nz/file/abcdefgh#abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE",
+        ] {
+            validate_public_link(link).unwrap();
         }
     }
 }

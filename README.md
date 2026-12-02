@@ -113,7 +113,7 @@ megawren put ./reports/*.csv /Reports
 
 With one path, `get` downloads here and `put` uploads to `/`. With two or more paths, the last one is the destination directory. It must already exist. Files and folders can travel together in one command.
 
-Downloads keep existing files unless you pass `--overwrite`. Uploads stop on a conflicting filename. If a batch fails, completed files stay in place and the command exits with an error. For a public MEGA link, run `megawren get`, paste the link at the hidden prompt, then choose a download directory. Press Enter to use the current directory.
+Downloads keep existing files unless you pass `--overwrite`. Uploads stop on a conflicting filename. If a batch fails, completed files stay in place and the command exits with an error. For a direct public file or folder link, run `megawren get`, paste the link at the hidden prompt, then choose a download directory. Press Enter to use the current directory. A link that selects an item inside a shared folder is unsupported.
 
 Organize files in MEGA the same way:
 
