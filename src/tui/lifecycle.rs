@@ -534,6 +534,7 @@ fn terminal_app(
             }
             let ui = browser.as_mut().unwrap();
             dirty |= ui.apply(&state);
+            dirty |= ui.tick(&commands);
             if ui
                 .notice
                 .as_ref()

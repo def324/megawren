@@ -112,14 +112,35 @@ pub struct JobView {
     pub file: String,
     pub destination: String,
     pub state: JobState,
+    /// Progress of the current file.
     pub bytes: i64,
     pub total: i64,
+    /// Bytes per second across the whole job, including gaps between files.
     pub speed: f64,
+    /// Bytes the whole job has transferred, and its total once known.
+    pub done: i64,
+    pub size: Option<i64>,
     pub files: usize,
     pub folders: usize,
     pub error: Option<String>,
 }
 impl JobView {
+    /// Bytes still to transfer in this job, once its total is known.
+    pub fn left(&self) -> Option<i64> {
+        self.size.map(|size| (size - self.done).max(0))
+    }
+    /// Progress of the whole job, or of the current file while the total is unknown.
+    pub fn progress(&self) -> Option<u16> {
+        match self.size {
+            Some(size) if size > 0 => Some(percent(self.done, size)),
+            _ if self.total > 0 => Some(percent(self.bytes, self.total)),
+            _ => None,
+        }
+    }
+    /// Seconds until this job finishes at its current speed.
+    pub fn time_left(&self) -> Option<f64> {
+        (self.speed > 0.0).then_some(self.left()? as f64 / self.speed)
+    }
     pub fn completed(&self) -> String {
         let files = if self.files == 1 { "file" } else { "files" };
         if self.folders > 0 {
@@ -195,6 +216,22 @@ impl Snapshot {
             item: job.current_item.unwrap_or(0),
         })
     }
+    /// Seconds until every transfer, queued ones included, finishes. Transfers
+    /// run one at a time, so the active job's speed applies to all of them.
+    /// Unknown while nothing is moving or any size is still being counted.
+    pub fn time_left(&self) -> Option<f64> {
+        let pending = || {
+            self.jobs
+                .iter()
+                .filter(|j| !j.state.terminal() && j.state != JobState::Cancelling)
+        };
+        let speed = pending().find(|j| j.state != JobState::Queued)?.speed;
+        if speed <= 0.0 {
+            return None;
+        }
+        let bytes = pending().try_fold(0i64, |sum, job| Some(sum.saturating_add(job.left()?)))?;
+        Some(bytes as f64 / speed)
+    }
     pub fn transfer_rows(&self) -> impl Iterator<Item = (TransferFocus, &JobView, &TransferItem)> {
         self.jobs.iter().flat_map(|job| {
             job.items
@@ -254,6 +291,8 @@ pub enum Command {
         request: u64,
         parent: u64,
         offset: usize,
+        /// Name filter for the folder; empty lists everything.
+        filter: String,
     },
     Download {
         entry: Entry,
@@ -365,6 +404,37 @@ pub fn percent(bytes: i64, total: i64) -> u16 {
         ((bytes.max(0) as u128 * 100 / total as u128).min(100)) as u16
     }
 }
+/// A time estimate in steps coarse enough not to flicker: 5 seconds under a
+/// minute, whole minutes under an hour, then 5-minute steps, then hours.
+pub fn duration(seconds: f64) -> String {
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.0).ceil() as u64
+    } else {
+        u64::MAX
+    };
+    let rounded = seconds.div_ceil(5).max(1).saturating_mul(5);
+    if rounded < 60 {
+        return format!("{rounded} s");
+    }
+    let minutes = seconds.div_ceil(60);
+    if minutes < 60 {
+        return format!("{minutes} min");
+    }
+    let minutes = seconds.div_ceil(300).saturating_mul(5);
+    let (hours, minutes) = (minutes / 60, minutes % 60);
+    if hours < 24 {
+        return match minutes {
+            0 => format!("{hours} h"),
+            _ => format!("{hours} h {minutes} min"),
+        };
+    }
+    let hours = seconds.div_ceil(3600);
+    match (hours / 24, hours % 24) {
+        (days, _) if days > 99 => "over 99 d".into(),
+        (days, 0) => format!("{days} d"),
+        (days, hours) => format!("{days} d {hours} h"),
+    }
+}
 pub fn modified(timestamp: i64) -> String {
     if timestamp <= 0 {
         return "—".into();
@@ -411,6 +481,62 @@ pub fn safe(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn estimates_round_to_steady_steps() {
+        assert_eq!(duration(0.2), "5 s");
+        assert_eq!(duration(41.0), "45 s");
+        assert_eq!(duration(56.0), "1 min");
+        assert_eq!(duration(61.0), "2 min");
+        assert_eq!(duration(3540.0), "59 min");
+        assert_eq!(duration(3599.0), "1 h");
+        assert_eq!(duration(3600.0), "1 h");
+        assert_eq!(duration(4801.0), "1 h 25 min");
+        assert_eq!(duration(90_000.0), "1 d 1 h");
+        assert_eq!(duration(f64::INFINITY), "over 99 d");
+    }
+    fn job(state: JobState, done: i64, size: Option<i64>, speed: f64) -> JobView {
+        JobView {
+            id: 0,
+            direction: Direction::Download,
+            items: Arc::from([]),
+            current_item: None,
+            name: String::new(),
+            file: String::new(),
+            destination: String::new(),
+            state,
+            bytes: 0,
+            total: 0,
+            speed,
+            done,
+            size,
+            files: 0,
+            folders: 0,
+            error: None,
+        }
+    }
+    #[test]
+    fn the_estimate_covers_the_whole_queue_at_the_active_speed() {
+        let mut state = Snapshot::default();
+        state
+            .jobs
+            .push_back(job(JobState::Complete, 500, Some(500), 0.0));
+        state
+            .jobs
+            .push_back(job(JobState::Transferring, 100, Some(300), 50.0));
+        state
+            .jobs
+            .push_back(job(JobState::Queued, 0, Some(800), 0.0));
+        assert_eq!(state.time_left(), Some(20.0));
+        assert_eq!(state.jobs[1].time_left(), Some(4.0));
+        assert_eq!(state.jobs[1].progress(), Some(33));
+        // Unknown while a queued folder is still being counted.
+        state.jobs[2].size = None;
+        assert_eq!(state.time_left(), None);
+        state.jobs[2].size = Some(800);
+        // Nothing moving, nothing to promise.
+        state.jobs[1].speed = 0.0;
+        assert_eq!(state.time_left(), None);
+    }
     #[test]
     fn exact_dates_are_utc_and_reject_invalid_timestamps() {
         assert_eq!(ffi::utc_date(951_827_696), "2000-02-29 12:34:56 UTC");

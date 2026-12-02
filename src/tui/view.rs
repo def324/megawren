@@ -51,14 +51,47 @@ fn job_color(state: JobState) -> Color {
         _ => SECONDARY,
     }
 }
-fn job_progress(job: &JobView) -> String {
-    if job.state == JobState::Complete {
-        "Done".into()
-    } else if job.total > 0 {
-        format!("{}%", percent(job.bytes, job.total))
+fn job_progress(job: &JobView, item: &TransferItem) -> String {
+    // A one-item job's row stands for the whole job. In a batch, a file row
+    // shows that file; a folder row has no progress of its own.
+    let progress = if job.items.len() == 1 {
+        job.progress()
+    } else if item.folder {
+        return job.state.label().into();
     } else {
-        "—".into()
+        (job.total > 0).then(|| percent(job.bytes, job.total))
+    };
+    match progress {
+        _ if job.state == JobState::Complete => "Done".into(),
+        Some(progress) => format!("{progress}%"),
+        None => "—".into(),
     }
+}
+/// The bar for a running job: the whole job once its size is known, and it
+/// stays up between files so a batch of small files doesn't flicker.
+fn job_gauge(job: &JobView) -> Option<u16> {
+    match job.size {
+        Some(size)
+            if size > 0
+                && job.done > 0
+                && matches!(
+                    job.state,
+                    JobState::Transferring | JobState::Preparing | JobState::Finishing
+                ) =>
+        {
+            Some(percent(job.done, size))
+        }
+        _ if job.state == JobState::Transferring && job.total > 0 => {
+            Some(percent(job.bytes, job.total))
+        }
+        _ => None,
+    }
+}
+/// " · 4 min left" for everything still queued, when it can be estimated.
+fn time_left(state: &Snapshot) -> Option<String> {
+    state
+        .time_left()
+        .map(|seconds| format!(" · {} left", duration(seconds)))
 }
 fn transfer_rate(job: &JobView) -> String {
     let mut text = format!("{}/s", size(job.speed as i64));
@@ -158,7 +191,30 @@ pub fn draw(frame: &mut Frame<'_>, ui: &Ui, state: &Snapshot) {
     } else {
         "Enter actions"
     };
-    let footer = if let Some((message, _)) = &ui.notice {
+    // Nothing listed means nothing to open or select.
+    let actions = if ui.page.is_empty() {
+        String::new()
+    } else {
+        format!("{enter_hint} · Space select · ")
+    };
+    let filter_hint = if ui.filter.active() {
+        "/ edit filter · Esc clear filter"
+    } else {
+        "/ filter"
+    };
+    let footer = if ui.filter.editing {
+        vec![
+            Line::from(vec![
+                Span::styled(" Type part of a name", accent()),
+                Span::raw(" · "),
+                Span::styled("*", accent()),
+                Span::raw(" any text · "),
+                Span::styled("?", accent()),
+                Span::raw(" one character"),
+            ]),
+            Line::styled(" ↑↓ move · Enter keep filter · Esc clear", secondary()),
+        ]
+    } else if let Some((message, _)) = &ui.notice {
         vec![
             Line::styled(safe(message), accent()),
             Line::raw(if ui.marked.is_empty() {
@@ -202,7 +258,7 @@ pub fn draw(frame: &mut Frame<'_>, ui: &Ui, state: &Snapshot) {
             Line::styled(action.clone(), accent()),
             Line::raw(" Browsing stays available · q quit"),
         ]
-    } else if ui.page.is_empty() {
+    } else if ui.page.is_empty() && !ui.filter.active() {
         vec![
             Line::raw(" u upload · n new folder"),
             Line::raw(" t transfers · ? help · q quit"),
@@ -214,7 +270,7 @@ pub fn draw(frame: &mut Frame<'_>, ui: &Ui, state: &Snapshot) {
             } else {
                 " ↑↓ focus  ← parent  u upload  t transfers  ? help"
             }),
-            Line::raw(format!(" {enter_hint} · Space select · q quit")),
+            Line::raw(format!(" {actions}{filter_hint} · q quit")),
         ]
     } else {
         vec![
@@ -233,7 +289,13 @@ pub fn draw(frame: &mut Frame<'_>, ui: &Ui, state: &Snapshot) {
                 Span::raw(" transfers"),
             ]),
             Line::styled(
-                format!(" {enter_hint} · Space select · i info · p preview · ? help · q quit"),
+                if ui.filter.active() {
+                    format!(" {actions}{filter_hint} · ? help · q quit")
+                } else {
+                    format!(
+                        " {enter_hint} · Space select · / filter · i info · p preview · ? help · q quit"
+                    )
+                },
                 secondary(),
             ),
         ]
@@ -246,17 +308,47 @@ pub fn draw(frame: &mut Frame<'_>, ui: &Ui, state: &Snapshot) {
         modal_view(frame, modal, state, ui);
     }
 }
+/// The filter in a list's border: what was typed, and how much passes. The
+/// footer explains the keys, so this stays short.
+fn filter_line(filter: &super::filter::Filter, count: Option<String>) -> Line<'static> {
+    let mut spans = vec![Span::raw(" "), Span::styled(filter.label(), accent())];
+    if let Some(count) = count {
+        spans.push(Span::styled(format!(" · {count}"), secondary()));
+    }
+    spans.push(Span::raw(" "));
+    Line::from(spans)
+}
 fn browser(frame: &mut Frame<'_>, ui: &Ui, area: Rect) {
-    let title = format!(
-        " {} · {} items · page {} ",
-        if ui.in_bin() {
-            "Rubbish Bin"
+    let place = if ui.in_bin() {
+        "Rubbish Bin"
+    } else {
+        "Cloud drive"
+    };
+    let page = match ui.offset / PAGE_SIZE + 1 {
+        1 if !ui.more => String::new(),
+        page => format!(" · page {page}"),
+    };
+    let title = if ui.filter.active() {
+        match (ui.page.len(), ui.more) {
+            (0, _) => format!(" {place} · No matches{page} "),
+            (1, false) => format!(" {place} · 1 match{page} "),
+            (shown, more) => format!(
+                " {place} · {shown}{} matches{page} ",
+                if more { "+" } else { "" }
+            ),
+        }
+    } else {
+        format!(" {place} · {} items{page} ", ui.page.len())
+    };
+    let filtering = ui.filter.active() || ui.filter.editing;
+    let block = |title: String| {
+        let framed = block(title);
+        if filtering {
+            framed.title_bottom(filter_line(&ui.filter, None))
         } else {
-            "Cloud drive"
-        },
-        ui.page.len(),
-        ui.offset / PAGE_SIZE + 1
-    );
+            framed
+        }
+    };
     if ui.loading {
         frame.render_widget(
             Paragraph::new("Loading files…")
@@ -271,6 +363,24 @@ fn browser(frame: &mut Frame<'_>, ui: &Ui, area: Rect) {
             Paragraph::new(format!("{}\nr retry · ← parent", safe(error)))
                 .block(block(title))
                 .wrap(Wrap { trim: false }),
+            area,
+        );
+        return;
+    }
+    if ui.page.is_empty() && ui.filter.active() {
+        frame.render_widget(
+            Paragraph::new(format!(
+                "No names here match “{}”.\n{}",
+                safe(&ui.filter.text),
+                if ui.filter.editing {
+                    "Backspace widens it · Esc clears it"
+                } else {
+                    "/ edits the filter · Esc clears it"
+                }
+            ))
+            .wrap(Wrap { trim: false })
+            .style(secondary())
+            .block(block(title)),
             area,
         );
         return;
@@ -420,13 +530,21 @@ fn status(frame: &mut Frame<'_>, state: &Snapshot, area: Rect) {
     if y >= inner.bottom() {
         return;
     }
-    frame.render_widget(
-        Paragraph::new(if state.action.is_some() {
+    let mut heading = vec![Span::styled(
+        if state.action.is_some() {
             "File action"
         } else {
             "Transfers"
-        })
-        .style(Style::default().add_modifier(Modifier::BOLD)),
+        },
+        Style::default().add_modifier(Modifier::BOLD),
+    )];
+    if state.action.is_none()
+        && let Some(left) = time_left(state)
+    {
+        heading.push(Span::styled(left, secondary()));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(heading)),
         Rect::new(inner.x, y, inner.width, 1),
     );
     y += 1;
@@ -466,12 +584,12 @@ fn status(frame: &mut Frame<'_>, state: &Snapshot, area: Rect) {
         );
         y += 2;
         if y < inner.bottom() {
-            if job.state == JobState::Transferring && job.total > 0 {
+            if let Some(progress) = job_gauge(job) {
                 frame.render_widget(
                     Gauge::default()
                         .gauge_style(accent())
-                        .percent(percent(job.bytes, job.total))
-                        .label(format!("{}%", percent(job.bytes, job.total))),
+                        .percent(progress)
+                        .label(format!("{progress}%")),
                     Rect::new(inner.x, y, inner.width, 1),
                 );
             } else {
@@ -575,14 +693,17 @@ fn compact_status(frame: &mut Frame<'_>, state: &Snapshot, area: Rect) {
             "{} {} · {}",
             job.direction.icon(),
             safe(&job.name),
-            if job.total > 0 {
-                format!("{}%", percent(job.bytes, job.total))
-            } else {
-                job.state.label().into()
+            match job_gauge(job) {
+                Some(progress) => format!("{progress}%"),
+                None => job.state.label().into(),
             }
         )));
         lines.push(Line::styled(
-            format!("{} · t transfers", job.state.label()),
+            format!(
+                "{}{} · t transfers",
+                job.state.label(),
+                time_left(state).unwrap_or_default()
+            ),
             secondary(),
         ));
     } else {
@@ -721,7 +842,11 @@ fn transfers(frame: &mut Frame<'_>, state: &Snapshot, focus: Option<TransferFocu
     let count: usize = state.jobs.iter().map(|j| j.items.len()).sum();
     let area = centered(frame.area(), 88, (count as u16 + 10).clamp(6, 28));
     frame.render_widget(Clear, area);
-    let outer = block(" Transfers ").padding(Padding::horizontal(1));
+    let title = match time_left(state) {
+        Some(left) => format!(" Transfers{left} "),
+        None => " Transfers ".into(),
+    };
+    let outer = block(title).padding(Padding::horizontal(1));
     let inner = outer.inner(area);
     frame.render_widget(outer, area);
     if count == 0 {
@@ -764,10 +889,32 @@ fn transfers(frame: &mut Frame<'_>, state: &Snapshot, focus: Option<TransferFocu
             if item.folder && !job.file.is_empty() && job.file != item.name {
                 info.push(Line::raw(safe(&job.file)));
             }
-            if job.total > 0 && job.state != JobState::Complete {
-                let mut detail = format!("{} of {}", size(job.bytes), size(job.total));
-                if job.speed > 0.0 && !job.state.terminal() {
+            // The whole job once its size is known, or else the current file.
+            let (label, done, of) = match job.size {
+                Some(of) if of > 0 => (
+                    if job.items.len() > 1 {
+                        "All items: "
+                    } else if item.folder {
+                        "Folder: "
+                    } else {
+                        ""
+                    },
+                    job.done,
+                    of,
+                ),
+                _ => ("", job.bytes, job.total),
+            };
+            if of > 0 && !job.state.terminal() {
+                let mut detail = format!("{label}{} of {}", size(done), size(of));
+                if job.speed > 0.0 {
                     detail.push_str(&format!(" · {}/s", size(job.speed as i64)));
+                }
+                // With one job, the title already holds this estimate.
+                let pending = state.jobs.iter().filter(|j| !j.state.terminal()).count();
+                if pending > 1
+                    && let Some(seconds) = job.time_left()
+                {
+                    detail.push_str(&format!(" · {} left", duration(seconds)));
                 }
                 info.push(Line::styled(detail, accent()));
             }
@@ -829,7 +976,7 @@ fn transfers(frame: &mut Frame<'_>, state: &Snapshot, focus: Option<TransferFocu
                 ("Skipped".into(), SECONDARY)
             } else if active || job.state.terminal() || job.state == JobState::Cancelling {
                 let text = if job.state == JobState::Transferring && job.total > 0 {
-                    job_progress(job)
+                    job_progress(job, item)
                 } else {
                     job.state.label().into()
                 };
@@ -889,6 +1036,7 @@ fn help_view(frame: &mut Frame<'_>) {
             Paragraph::new(vec![
                 heading("Keys"),
                 Line::raw("↑↓ focus · → open · ← parent"),
+                Line::raw("/ filter · Ctrl+A select all shown"),
                 Line::raw("Enter open folder / file actions"),
                 Line::raw("Space mark · i info · p preview"),
                 Line::raw("d download · u upload"),
@@ -904,9 +1052,13 @@ fn help_view(frame: &mut Frame<'_>) {
         heading("Browse"),
         binding("↑↓  → ←", "Focus · open folder · parent"),
         binding("1 / 2", "Cloud drive / Rubbish Bin"),
+        binding("/", "Filter this folder · * any text · ? one character"),
         Line::raw(""),
         heading("Select & act"),
-        binding("Space", "Toggle selection"),
+        binding(
+            "Space · Ctrl+A",
+            "Toggle selection · select everything shown",
+        ),
         binding("Enter", "Open folder / actions for files or marked items"),
         binding("i", "Item info and actions, including folders"),
         binding("p", "Preview focused file · on request only"),
@@ -1415,13 +1567,23 @@ fn picker_view(
         Span::styled(if editing { "▏" } else { "" }, accent()),
     ]);
     let navigation = if editing {
-        "Enter go · Ctrl+U clear · Esc keep current folder"
+        Line::styled(
+            "Enter go · Ctrl+U clear · Esc keep current folder",
+            secondary(),
+        )
+    } else if picker.filter.active() || picker.filter.editing {
+        let (shown, all) = picker.counts();
+        let mut line = filter_line(&picker.filter, Some(format!("{shown} of {all}")));
+        line.spans.remove(0);
+        line
     } else {
-        "← Parent folder · → Open folder · Ctrl+L Location · F3 Icons"
+        Line::styled(
+            "← Parent folder · → Open folder · / Filter · Ctrl+L Location · F3 Icons",
+            secondary(),
+        )
     };
     frame.render_widget(
-        Paragraph::new(vec![location_line, Line::styled(navigation, secondary())])
-            .wrap(Wrap { trim: false }),
+        Paragraph::new(vec![location_line, navigation]).wrap(Wrap { trim: false }),
         parts[1],
     );
     let rows = picker.entries.iter().map(|e| {
@@ -1526,7 +1688,7 @@ fn picker_view(
     } else {
         frame.render_widget(
             Paragraph::new(format!(
-                "{} selected · Space toggles selection",
+                "{} selected · Space toggles · Ctrl+A selects all shown",
                 picker.selected.len()
             ))
             .style(secondary()),
@@ -1554,20 +1716,29 @@ fn picker_view(
     }
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), parts[4]);
     frame.render_widget(
-        Paragraph::new(if editing {
-            ""
-        } else if picker.button_focus && download.is_some() {
-            "Enter download here · Esc cancel"
-        } else if picker.button_focus {
-            "Enter upload selected · Esc cancel"
-        } else if !picker.directory_only
-            && picker.entries.get(picker.cursor).is_some_and(|e| !e.folder)
-        {
-            "Space select file · u upload selected · Esc cancel"
-        } else if picker.more || picker.offset > 0 {
-            "Enter open folder · PgUp/PgDn pages · Esc cancel"
-        } else {
-            "Enter open folder · Esc cancel"
+        Paragraph::new({
+            let escape = if picker.filter.active() {
+                "Esc clear filter"
+            } else {
+                "Esc cancel"
+            };
+            if editing {
+                String::new()
+            } else if picker.filter.editing {
+                "Type part of a name · * any text · ? one character · Enter keep · Esc clear".into()
+            } else if picker.button_focus && download.is_some() {
+                format!("Enter download here · {escape}")
+            } else if picker.button_focus {
+                format!("Enter upload selected · {escape}")
+            } else if !picker.directory_only
+                && picker.entries.get(picker.cursor).is_some_and(|e| !e.folder)
+            {
+                format!("Space select file · u upload selected · {escape}")
+            } else if picker.more || picker.offset > 0 {
+                format!("Enter open folder · PgUp/PgDn pages · {escape}")
+            } else {
+                format!("Enter open folder · {escape}")
+            }
         })
         .style(secondary()),
         parts[5],
@@ -1859,6 +2030,8 @@ mod tests {
             bytes: 512,
             total: 1024,
             speed: 4096.0,
+            done: 512,
+            size: Some(81_920),
             files: 0,
             folders: 0,
             error: None,
@@ -1872,6 +2045,7 @@ mod tests {
             .map(|c| c.symbol())
             .collect::<String>();
         assert!(text.contains("4.0 KiB/s"));
+        assert!(text.contains("Transfers · 20 s left"), "{text}");
         assert!(!text.contains("0 complete") && !text.contains("0 files"));
         state.jobs[0].files = 2;
         terminal.draw(|f| draw(f, &ui, &state)).unwrap();

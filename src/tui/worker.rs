@@ -54,6 +54,11 @@ pub trait Remote {
         generation: u64,
     ) -> Result<()>;
     fn list(&mut self, id: u64, offset: usize, limit: usize) -> Result<Vec<Entry>>;
+    /// Children whose names pass a filter, with the SDK's wildcard rules.
+    fn search(&mut self, id: u64, pattern: &str, offset: usize, limit: usize)
+    -> Result<Vec<Entry>>;
+    /// Total bytes in a file or folder tree, from the local index.
+    fn tree_size(&mut self, id: u64) -> Result<i64>;
     fn info(&mut self, id: u64) -> Result<Entry>;
     fn find(&mut self, parent: u64, name: &str) -> Result<Option<Entry>>;
     fn mkdir(&mut self, parent: u64, name: &str) -> Result<()>;
@@ -160,6 +165,23 @@ impl Remote for Backend {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+    fn search(
+        &mut self,
+        id: u64,
+        pattern: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<Entry>> {
+        Ok(self
+            .api()
+            .matching_children(id, pattern, offset, limit)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+    fn tree_size(&mut self, id: u64) -> Result<i64> {
+        Ok(self.api().tree_size(id)?)
     }
     fn info(&mut self, id: u64) -> Result<Entry> {
         Ok(self.api().info(id)?.into())
@@ -323,12 +345,78 @@ impl Drop for LocalTask {
         }
     }
 }
+/// Adds up the bytes of local folders queued for upload on its own thread,
+/// so the time estimate can cover them. It never follows symlinks, and gives
+/// up on trees too large to count quickly.
+struct Count {
+    bytes: Arc<std::sync::atomic::AtomicI64>,
+    cancel: Arc<AtomicBool>,
+}
+impl Count {
+    const COUNTING: i64 = -1;
+    const GAVE_UP: i64 = -2;
+    const LIMIT: usize = 1_000_000;
+    fn start(folders: Vec<std::path::PathBuf>, known: i64) -> Self {
+        let bytes = Arc::new(std::sync::atomic::AtomicI64::new(Self::COUNTING));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (result, stop) = (bytes.clone(), cancel.clone());
+        let spawned = std::thread::Builder::new()
+            .name("megawren-count".into())
+            .spawn(move || {
+                let total = Self::walk(folders, &stop)
+                    .map(|bytes| bytes.saturating_add(known))
+                    .unwrap_or(Self::GAVE_UP);
+                result.store(total, Ordering::Relaxed);
+            });
+        if spawned.is_err() {
+            bytes.store(Self::GAVE_UP, Ordering::Relaxed);
+        }
+        Self { bytes, cancel }
+    }
+    fn walk(mut stack: Vec<std::path::PathBuf>, stop: &AtomicBool) -> Option<i64> {
+        let mut total = 0i64;
+        let mut seen = 0usize;
+        while let Some(folder) = stack.pop() {
+            for item in std::fs::read_dir(&folder).ok()? {
+                seen += 1;
+                if seen > Self::LIMIT || stop.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let Ok(item) = item else { continue };
+                let Ok(meta) = std::fs::symlink_metadata(item.path()) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    stack.push(item.path());
+                } else if meta.is_file() {
+                    total = total.saturating_add(i64::try_from(meta.len()).ok()?);
+                }
+            }
+        }
+        Some(total)
+    }
+    /// `None` while counting; then the total, or `None` inside if it gave up.
+    fn result(&self) -> Option<Option<i64>> {
+        match self.bytes.load(Ordering::Relaxed) {
+            Self::COUNTING => None,
+            Self::GAVE_UP => Some(None),
+            bytes => Some(Some(bytes)),
+        }
+    }
+}
+impl Drop for Count {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
 struct Job {
     boundary: Boundary,
     published: std::collections::HashSet<(u64, u64)>,
     upload_targets: std::collections::HashMap<u64, String>,
     completed_bytes: i64,
     view: JobView,
+    /// Adds up the sizes of folders being uploaded.
+    count: Option<Count>,
     work: Vec<Work>,
     active: Option<Active>,
     local: Option<LocalTask>,
@@ -372,10 +460,13 @@ impl Job {
                 bytes: 0,
                 total: 0,
                 speed: 0.0,
+                done: 0,
+                size: None,
                 files: 0,
                 folders: 0,
                 error: None,
             },
+            count: None,
             work,
             active: None,
             local: None,
@@ -391,12 +482,19 @@ impl Job {
         self.view.file = name;
         self.view.bytes = 0;
         self.view.total = 0;
-        self.view.speed = 0.0;
         self.activity = Instant::now();
 
         self.last_bytes = 0;
         self.abort_sent = false;
     }
+}
+/// The folder page the browser shows.
+#[derive(Clone)]
+struct Listing {
+    request: u64,
+    parent: u64,
+    offset: usize,
+    filter: String,
 }
 pub struct Engine<'a, R: Remote> {
     remote: &'a mut R,
@@ -405,7 +503,7 @@ pub struct Engine<'a, R: Remote> {
     queued: VecDeque<Job>,
     active: Option<Job>,
     next_id: u64,
-    current: Option<(u64, u64, usize)>,
+    current: Option<Listing>,
     page_generation: u64,
     health: Instant,
     quota_refresh: Instant,
@@ -479,9 +577,26 @@ impl<'a, R: Remote> Engine<'a, R> {
             }
         });
     }
-    fn page(&mut self, request: u64, parent: u64, offset: usize) {
+    /// Lists the folder page the browser shows, again after cloud changes.
+    pub(super) fn relist(&mut self) {
+        if let Some(listing) = self.current.clone() {
+            self.page(&listing);
+        }
+    }
+    fn page(&mut self, listing: &Listing) {
+        let Listing {
+            request,
+            parent,
+            offset,
+            ref filter,
+        } = *listing;
         self.page_generation = self.remote.generation();
-        let (mut entries, error) = match self.remote.list(parent, offset, PAGE_SIZE + 1) {
+        let rows = if filter.is_empty() {
+            self.remote.list(parent, offset, PAGE_SIZE + 1)
+        } else {
+            self.remote.search(parent, filter, offset, PAGE_SIZE + 1)
+        };
+        let (mut entries, error) = match rows {
             Ok(rows) => (rows, None),
             Err(e) => (Vec::new(), Some(safe(&e.to_string()))),
         };
@@ -518,7 +633,8 @@ impl<'a, R: Remote> Engine<'a, R> {
             } => {
                 state::component(&entry.name)?;
                 let directory = boundary.directory(&destination)?;
-                Job::new(
+                let size = self.download_size(std::slice::from_ref(&entry));
+                let mut job = Job::new(
                     boundary,
                     self.next_id,
                     Direction::Download,
@@ -530,7 +646,9 @@ impl<'a, R: Remote> Engine<'a, R> {
                         overwrite,
                         depth: 0,
                     }],
-                )
+                );
+                job.view.size = size;
+                job
             }
             Command::DownloadMany {
                 entries,
@@ -561,14 +679,17 @@ impl<'a, R: Remote> Engine<'a, R> {
                         depth: 0,
                     });
                 }
-                Job::new(
+                let size = self.download_size(&entries);
+                let mut job = Job::new(
                     boundary,
                     self.next_id,
                     Direction::Download,
                     entries.iter().map(TransferItem::from).collect(),
                     destination.display().to_string(),
                     work,
-                )
+                );
+                job.view.size = size;
+                job
             }
             Command::Upload {
                 sources,
@@ -587,8 +708,15 @@ impl<'a, R: Remote> Engine<'a, R> {
                 let target = self.remote.upload_location(parent)?;
                 let mut items = Vec::with_capacity(sources.len());
                 let mut work = Vec::with_capacity(sources.len());
+                let mut folders = Vec::new();
+                let mut known = 0i64;
                 for path in sources {
                     let source = boundary.source(&path)?;
+                    if source.meta.is_dir() {
+                        folders.push(path.clone());
+                    } else {
+                        known = known.saturating_add(i64::try_from(source.meta.len())?);
+                    }
                     items.push(TransferItem {
                         name: source.name.clone(),
                         size: if source.meta.is_file() {
@@ -614,6 +742,11 @@ impl<'a, R: Remote> Engine<'a, R> {
                     work,
                 );
                 job.upload_targets.insert(parent, target);
+                if folders.is_empty() {
+                    job.view.size = Some(known);
+                } else {
+                    job.count = Some(Count::start(folders, known));
+                }
                 job
             }
             _ => bail!("Invalid transfer request"),
@@ -635,9 +768,15 @@ impl<'a, R: Remote> Engine<'a, R> {
                 request,
                 parent,
                 offset,
+                filter,
             } => {
-                self.current = Some((request, parent, offset));
-                self.page(request, parent, offset);
+                self.current = Some(Listing {
+                    request,
+                    parent,
+                    offset,
+                    filter,
+                });
+                self.relist();
             }
             Command::Download { .. } | Command::DownloadMany { .. } | Command::Upload { .. } => {
                 if let Err(e) = self.enqueue(command) {
@@ -663,9 +802,7 @@ impl<'a, R: Remote> Engine<'a, R> {
             Command::Refresh => {
                 let _ = self.remote.refresh_account();
                 self.quota_refresh = Instant::now();
-                if let Some((r, p, o)) = self.current {
-                    self.page(r, p, o);
-                }
+                self.relist();
             }
             Command::Quit => self.closing = true,
             Command::Inspect {
@@ -735,10 +872,8 @@ impl<'a, R: Remote> Engine<'a, R> {
         if self.health.elapsed() >= Duration::from_secs(2) {
             self.health = Instant::now();
             // Opening from a cached tree can precede the first server updates.
-            if let Some((request, parent, offset)) = self.current
-                && self.remote.generation() != self.page_generation
-            {
-                self.page(request, parent, offset);
+            if self.remote.generation() != self.page_generation {
+                self.relist();
             }
             let connection = match self.remote.connection() {
                 Ok(0) => Connection::Ready,
@@ -1048,6 +1183,7 @@ impl<'a, R: Remote> Engine<'a, R> {
             );
             job.view.bytes = event.bytes;
             job.view.total = event.total;
+            job.view.done = job.completed_bytes.saturating_add(event.bytes);
             if !event.done
                 && job.cancelled
                 && !job.abort_sent
@@ -1143,13 +1279,13 @@ impl<'a, R: Remote> Engine<'a, R> {
                 }
             }
             job.completed_bytes = job.completed_bytes.saturating_add(event.bytes);
+            job.view.done = job.completed_bytes;
             if job.local.is_some() {
                 return Ok(false);
             }
             job.view.state = JobState::Preparing;
             job.view.bytes = 0;
             job.view.total = 0;
-            job.view.speed = 0.0;
         }
         if job.cancelled {
             return Ok(true);
@@ -1169,10 +1305,37 @@ impl<'a, R: Remote> Engine<'a, R> {
         }
         Ok(false)
     }
+    /// Total bytes of downloads, from the SDK's index. Unknown if any part is.
+    fn download_size(&mut self, entries: &[Entry]) -> Option<i64> {
+        entries.iter().try_fold(0i64, |total, entry| {
+            let size = if entry.folder {
+                self.remote.tree_size(entry.id).ok()?
+            } else {
+                entry.size
+            };
+            (size >= 0).then(|| total.saturating_add(size))
+        })
+    }
+    /// Publishes upload sizes as their background counts finish.
+    fn finish_counts(&mut self) {
+        let jobs = self.active.iter_mut().chain(self.queued.iter_mut());
+        let mut finished = Vec::new();
+        for job in jobs {
+            if let Some(result) = job.count.as_ref().and_then(Count::result) {
+                job.count = None;
+                job.view.size = result;
+                finished.push(job.view.clone());
+            }
+        }
+        for view in finished {
+            self.publish(&view);
+        }
+    }
     pub fn tick(&mut self) {
         if self.interactive {
             self.health();
         }
+        self.finish_counts();
         self.preview_tick();
         self.management_tick();
         if self.changing || self.closing {
@@ -1199,9 +1362,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                 }
                 if job.view.direction == Direction::Upload {
                     let _ = self.remote.refresh_account();
-                    if let Some((r, p, o)) = self.current {
-                        self.page(r, p, o);
-                    }
+                    self.relist();
                 }
             }
             Err(error) => {
@@ -1284,14 +1445,25 @@ pub(super) fn cli(remote: &mut Backend, command: Command) -> Result<()> {
         if let Some(message) = engine.fatal.take() {
             bail!(message);
         }
-        let jobs = snapshot(&shared).jobs;
-        let job = &jobs[0];
+        let state = snapshot(&shared);
+        let job = &state.jobs[0];
+        // The whole job once its size is known, or else the current file.
+        let (bytes, total) = match job.size {
+            Some(size) if size > 0 => (job.done, size),
+            _ => (job.bytes, job.total),
+        };
+        status.note(
+            state
+                .time_left()
+                .map(|seconds| format!(" · {} left", duration(seconds)))
+                .unwrap_or_default(),
+        );
         status.show(
             &ffi::Event {
                 done: job.state.terminal(),
                 code: 0,
-                bytes: job.bytes,
-                total: job.total,
+                bytes,
+                total,
                 retry: 0,
             },
             false,
@@ -1528,6 +1700,39 @@ mod tests {
                 vec![]
             })
         }
+        fn search(
+            &mut self,
+            id: u64,
+            pattern: &str,
+            offset: usize,
+            limit: usize,
+        ) -> Result<Vec<Entry>> {
+            let rows = self.list(id, 0, usize::MAX)?;
+            Ok(rows
+                .into_iter()
+                .filter(|row| crate::tui::filter::matches(pattern, &row.name))
+                .skip(offset)
+                .take(limit)
+                .collect())
+        }
+        fn tree_size(&mut self, id: u64) -> Result<i64> {
+            let mut total = 0;
+            let mut stack = vec![id];
+            while let Some(id) = stack.pop() {
+                let rows = self.list(id, 0, usize::MAX)?;
+                if rows.is_empty() && self.tree.is_none() {
+                    return Ok(entry(id).size);
+                }
+                for row in rows {
+                    if row.folder {
+                        stack.push(row.id);
+                    } else {
+                        total += row.size;
+                    }
+                }
+            }
+            Ok(total)
+        }
         fn info(&mut self, id: u64) -> Result<Entry> {
             let mut row = entry(id);
             if self.changed_name {
@@ -1603,6 +1808,7 @@ mod tests {
             request: 11,
             parent: 1,
             offset: 0,
+            filter: String::new(),
         });
         let first = snapshot(&shared).page.unwrap();
         engine.remote.tree = Some([(1, vec![entry(9)])].into());
@@ -1847,6 +2053,7 @@ mod tests {
             request: 7,
             parent: 1,
             offset: 0,
+            filter: String::new(),
         });
         assert_eq!(snapshot(&shared).page.unwrap().request, 7);
         engine.command(Command::Cancel(vec![1]));
@@ -1875,6 +2082,7 @@ mod tests {
             request: 9,
             parent: 3,
             offset: 0,
+            filter: String::new(),
         });
         let state = snapshot(&shared);
         assert_eq!(state.page.unwrap().request, 9);
@@ -1935,6 +2143,7 @@ mod tests {
             request: 4,
             parent: 1,
             offset: 0,
+            filter: String::new(),
         });
         assert_eq!(snapshot(&shared).page.unwrap().request, 4);
     }
@@ -2384,6 +2593,32 @@ mod tests {
         assert!(engine.remote.changes.is_empty());
     }
     #[test]
+    fn upload_folders_are_counted_in_the_background_without_following_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("photos");
+        fs::create_dir_all(root.join("2026/may")).unwrap();
+        fs::write(root.join("a.jpg"), [0; 100]).unwrap();
+        fs::write(root.join("2026/may/b.jpg"), [0; 23]).unwrap();
+        fs::write(tmp.path().join("outside.bin"), [0; 5000]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.path(), root.join("loop")).unwrap();
+        let count = Count::start(vec![root], 7);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let total = loop {
+            if let Some(total) = count.result() {
+                break total;
+            }
+            assert!(Instant::now() < deadline, "count stalled");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(total, Some(130));
+        let missing = Count::start(vec![tmp.path().join("gone")], 0);
+        while missing.result().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(missing.result(), Some(None));
+    }
+    #[test]
     fn preview_never_fetches_implicitly_and_uses_a_separate_cancel_path() {
         let shared = shared();
         let mut remote = Fake {
@@ -2396,6 +2631,7 @@ mod tests {
             request: 1,
             parent: 1,
             offset: 0,
+            filter: String::new(),
         });
         engine.tick();
         assert_eq!(engine.remote.preview_started, 0);

@@ -1,5 +1,6 @@
 mod actions;
 mod file_preview;
+pub(crate) mod filter;
 mod icons;
 mod lifecycle;
 mod model;
@@ -69,6 +70,7 @@ enum Modal {
     Error(String),
 }
 struct BrowserLocation {
+    filter: filter::Filter,
     folders: Vec<(u64, String)>,
     offset: usize,
     cursor: usize,
@@ -94,7 +96,13 @@ struct Ui {
     loading: bool,
     more: bool,
     list_error: Option<String>,
-    positions: std::collections::HashMap<u64, (usize, usize, usize)>,
+    /// Where to return in each parent folder: page, focus, scroll and filter.
+    positions: std::collections::HashMap<u64, (usize, usize, usize, String)>,
+    filter: filter::Filter,
+    /// A typed filter waits for a short pause before the folder is listed.
+    filter_due: Option<Instant>,
+    /// The next page is a new filter result for the same folder.
+    refiltering: bool,
     modal: Option<Modal>,
     notice: Option<(String, Instant)>,
     worker_notice: Option<u64>,
@@ -126,6 +134,9 @@ impl Ui {
             more: false,
             list_error: None,
             positions: Default::default(),
+            filter: Default::default(),
+            filter_due: None,
+            refiltering: false,
             modal: None,
             notice: None,
             worker_notice: None,
@@ -176,6 +187,7 @@ impl Ui {
                 request,
                 parent,
                 offset,
+                filter: self.filter.text.clone(),
             },
         ) {
             return false;
@@ -189,6 +201,116 @@ impl Ui {
         self.viewport.set(cursor);
         self.page = Arc::default();
         true
+    }
+    /// Lists the folder again for a changed filter. The current rows stay on
+    /// screen until the new ones arrive, so typing doesn't flash the list.
+    fn refilter(&mut self, commands: &SyncSender<Command>) -> bool {
+        let request = self.request.wrapping_add(1);
+        let sent = commands
+            .try_send(Command::List {
+                request,
+                parent: self.parent(),
+                offset: 0,
+                filter: self.filter.text.clone(),
+            })
+            .is_ok();
+        if sent {
+            self.request = request;
+            self.offset = 0;
+            self.refiltering = true;
+            self.list_error = None;
+        }
+        sent
+    }
+    fn schedule_filter(&mut self) {
+        self.filter_due = Some(Instant::now() + Duration::from_millis(120));
+    }
+    fn clear_filter(&mut self, commands: &SyncSender<Command>) {
+        let listed = self.filter.active() || self.filter_due.is_some();
+        self.filter = filter::Filter::default();
+        self.filter_due = None;
+        if listed && !self.refilter(commands) {
+            self.schedule_filter();
+        }
+    }
+    /// Lists a typed filter once typing pauses. Returns whether to redraw.
+    fn tick(&mut self, commands: &SyncSender<Command>) -> bool {
+        if !self.filter_due.is_some_and(|due| Instant::now() >= due) {
+            return false;
+        }
+        self.filter_due = None;
+        if !self.refilter(commands) {
+            self.schedule_filter();
+        }
+        true
+    }
+    /// Text keys while the filter field has the keyboard. Arrows and page keys
+    /// still move through the results. Returns whether the key was used.
+    fn filter_key(&mut self, key: KeyEvent, commands: &SyncSender<Command>) -> bool {
+        match key.code {
+            KeyCode::Esc => self.clear_filter(commands),
+            KeyCode::Enter => {
+                self.filter.editing = false;
+                if self.filter_due.take().is_some() && !self.refilter(commands) {
+                    self.schedule_filter();
+                }
+            }
+            KeyCode::Backspace => {
+                if self.filter.text.pop().is_some() {
+                    self.schedule_filter();
+                } else {
+                    self.filter.editing = false;
+                }
+            }
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                self.filter.text.clear();
+                self.schedule_filter();
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.filter.push(&c.to_string());
+                self.schedule_filter();
+            }
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown => return false,
+            _ => (),
+        }
+        true
+    }
+    /// Ctrl+A marks every item shown, or unmarks them when all already are.
+    fn mark_shown(&mut self) {
+        let parent = self.parent();
+        let shown = self.page.clone();
+        if !shown.is_empty()
+            && shown
+                .iter()
+                .all(|e| self.marked.iter().any(|s| s.entry.id == e.id))
+        {
+            self.marked
+                .retain(|s| !shown.iter().any(|e| e.id == s.entry.id));
+            return;
+        }
+        let missing: Vec<_> = shown
+            .iter()
+            .filter(|e| !self.marked.iter().any(|s| s.entry.id == e.id))
+            .collect();
+        if self.marked.len() + missing.len() > MAX_SELECTION {
+            self.notice = Some((
+                format!(
+                    "{} items shown. Select up to {MAX_SELECTION} at a time; / narrows the list.",
+                    shown.len()
+                ),
+                Instant::now(),
+            ));
+            return;
+        }
+        self.marked
+            .extend(missing.into_iter().map(|entry| Selection {
+                entry: entry.clone(),
+                parent,
+            }));
     }
     fn apply(&mut self, snapshot: &Snapshot) -> bool {
         if self.revision == snapshot.revision {
@@ -206,10 +328,18 @@ impl Ui {
                 self.notice = Some((error.clone(), Instant::now()));
             }
             let selected_id = self.page.get(self.cursor).map(|entry| entry.id);
+            let refiltered = std::mem::take(&mut self.refiltering);
             self.page = page.entries.clone();
             self.cursor = selected_id
                 .and_then(|id| self.page.iter().position(|entry| entry.id == id))
-                .unwrap_or(self.cursor.min(self.page.len().saturating_sub(1)));
+                .unwrap_or(if refiltered {
+                    0
+                } else {
+                    self.cursor.min(self.page.len().saturating_sub(1))
+                });
+            if refiltered {
+                self.viewport.set(0);
+            }
             self.loading = false;
         }
         if let Some(Modal::Transfers { selected, .. }) = &mut self.modal
@@ -283,8 +413,10 @@ impl Ui {
             let editing_key = key.modifiers == KeyModifiers::CONTROL
                 && match key.code {
                     KeyCode::Char('l') => picker,
+                    KeyCode::Char('a') => picker || self.modal.is_none(),
                     KeyCode::Char('u') => {
                         picker
+                            || (self.modal.is_none() && self.filter.editing)
                             || matches!(
                                 self.modal,
                                 Some(Modal::Action(actions::Dialog::Name { .. }))
@@ -304,7 +436,18 @@ impl Ui {
             self.modal = self.modal_key(modal, key, snapshot, commands);
             return;
         }
+        if self.filter.editing && self.filter_key(key, commands) {
+            return;
+        }
+        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('a') {
+            if !self.loading {
+                self.mark_shown();
+            }
+            return;
+        }
         match key.code {
+            KeyCode::Char('/') => self.filter.editing = true,
+            KeyCode::Esc if self.filter.active() => self.clear_filter(commands),
             KeyCode::Char('1') => self.switch_location(false, snapshot, commands),
             KeyCode::Char('2') => self.switch_location(true, snapshot, commands),
             KeyCode::Esc if !self.marked.is_empty() => self.marked.clear(),
@@ -354,21 +497,41 @@ impl Ui {
                 if let Some(entry) = self.page.get(self.cursor).cloned()
                     && entry.folder
                 {
-                    let position = (self.offset, self.cursor, self.viewport.get());
+                    // A subfolder opens unfiltered; going back restores the filter.
+                    let previous = std::mem::take(&mut self.filter);
+                    self.filter_due = None;
+                    let position = (
+                        self.offset,
+                        self.cursor,
+                        self.viewport.get(),
+                        previous.text.clone(),
+                    );
                     if self.navigate(commands, entry.id, 0, 0) {
                         self.positions.insert(self.parent(), position);
                         self.folders.push((entry.id, entry.name));
+                    } else {
+                        self.filter = previous;
                     }
                 }
             }
             KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace if self.folders.len() > 1 => {
                 let parent = self.folders[self.folders.len() - 2].0;
-                let (offset, cursor, viewport) =
-                    self.positions.get(&parent).copied().unwrap_or_default();
+                let (offset, cursor, viewport, text) =
+                    self.positions.get(&parent).cloned().unwrap_or_default();
+                let previous = std::mem::replace(
+                    &mut self.filter,
+                    filter::Filter {
+                        text,
+                        editing: false,
+                    },
+                );
+                self.filter_due = None;
                 if self.navigate(commands, parent, offset, cursor) {
                     self.folders.pop();
                     self.positions.remove(&parent);
                     self.viewport.set(viewport);
+                } else {
+                    self.filter = previous;
                 }
             }
             KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace if self.in_bin() => {
@@ -505,6 +668,39 @@ impl Ui {
                 _ => (),
             }
             return Some(modal);
+        }
+        // Text fields in the pickers own every key, so typing a path or a
+        // filter can't start a transfer or close the dialog.
+        match &mut modal {
+            Modal::Upload { picker, .. } if picker.location_input.is_some() => {
+                picker_key(picker, key);
+                return Some(modal);
+            }
+            Modal::Download {
+                picker,
+                entries,
+                overwrite,
+            } if picker.location_input.is_some() => {
+                download_picker_key(picker, entries, overwrite, key);
+                return Some(modal);
+            }
+            Modal::Upload { picker, .. } | Modal::Download { picker, .. } => {
+                picker.error = None;
+                if picker.filter.editing {
+                    if picker.filter_key(key) {
+                        return Some(modal);
+                    }
+                } else if key.code == KeyCode::Esc && picker.filter.active() {
+                    picker.clear_filter();
+                    return Some(modal);
+                } else if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('a') {
+                    if let Err(e) = picker.select_all() {
+                        picker.error = Some(e.to_string());
+                    }
+                    return Some(modal);
+                }
+            }
+            _ => (),
         }
         if key.code == KeyCode::Esc
             || (matches!(modal, Modal::Help)
@@ -742,6 +938,10 @@ fn picker_key(picker: &mut Picker, key: KeyEvent) {
         KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace => picker.parent(),
         KeyCode::Char(' ') => picker.toggle(),
         KeyCode::Char('.') => picker.toggle_hidden(),
+        KeyCode::Char('/') => {
+            picker.filter.editing = true;
+            Ok(())
+        }
         KeyCode::Tab | KeyCode::BackTab => {
             picker.button_focus = !picker.button_focus;
             Ok(())
@@ -918,6 +1118,157 @@ mod tests {
             }
             _ => panic!("Expected upload"),
         }
+    }
+    fn entry(id: u64, name: &str, folder: bool) -> Entry {
+        Entry {
+            id,
+            name: name.into(),
+            size: 1,
+            folder,
+            modified: 0,
+            shared: false,
+            exported: false,
+            parent: 1,
+            fingerprint: String::new(),
+        }
+    }
+    fn listed(recv: &std::sync::mpsc::Receiver<Command>) -> (u64, u64, String) {
+        match recv.try_recv().expect("a folder listing") {
+            Command::List {
+                request,
+                parent,
+                filter,
+                ..
+            } => (request, parent, filter),
+            _ => panic!("Expected a folder listing"),
+        }
+    }
+    #[test]
+    fn typing_a_filter_lists_once_after_a_pause_and_survives_a_subfolder_visit() {
+        let mut ui = Ui::new(1).unwrap();
+        ui.loading = false;
+        ui.page = Arc::new(vec![
+            entry(2, "Invoices", true),
+            entry(3, "photo.jpg", false),
+        ]);
+        let state = Snapshot::default();
+        let (send, recv) = sync_channel(8);
+        let cancel = AtomicBool::new(false);
+        for c in "/inv".chars() {
+            ui.key(key(KeyCode::Char(c)), &state, &send, &cancel);
+        }
+        assert!(ui.filter.editing);
+        assert_eq!(ui.filter.text, "inv");
+        // Nothing is listed while typing; the old rows stay on screen.
+        assert!(recv.try_recv().is_err());
+        assert_eq!(ui.page.len(), 2);
+        ui.filter_due = Some(Instant::now());
+        assert!(ui.tick(&send));
+        let (_, parent, filter) = listed(&recv);
+        assert_eq!((parent, filter.as_str()), (1, "inv"));
+        // Letters are text while typing, not shortcuts.
+        ui.key(key(KeyCode::Char('q')), &state, &send, &cancel);
+        assert!(!ui.closed);
+        assert_eq!(ui.filter.text, "invq");
+        ui.key(key(KeyCode::Backspace), &state, &send, &cancel);
+        // Enter lists a pending change at once and returns the keys to the list.
+        ui.key(key(KeyCode::Enter), &state, &send, &cancel);
+        assert!(!ui.filter.editing);
+        assert_eq!(listed(&recv).2, "inv");
+        // The result arrives and the first match takes the focus.
+        let snapshot = Snapshot {
+            revision: 1,
+            page: Some(Page {
+                more: false,
+                request: ui.request,
+                parent: 1,
+                offset: 0,
+                entries: Arc::new(vec![entry(2, "Invoices", true)]),
+                error: None,
+            }),
+            ..Snapshot::default()
+        };
+        ui.cursor = 1;
+        assert!(ui.apply(&snapshot));
+        assert_eq!(ui.cursor, 0);
+        // A subfolder opens unfiltered, and going back restores the filter.
+        ui.key(key(KeyCode::Right), &state, &send, &cancel);
+        let (_, parent, filter) = listed(&recv);
+        assert_eq!((parent, filter.as_str()), (2, ""));
+        ui.loading = false;
+        ui.key(key(KeyCode::Left), &state, &send, &cancel);
+        let (_, parent, filter) = listed(&recv);
+        assert_eq!((parent, filter.as_str()), (1, "inv"));
+        assert_eq!(ui.filter.text, "inv");
+        // Esc clears the filter before anything else.
+        ui.loading = false;
+        ui.key(key(KeyCode::Esc), &state, &send, &cancel);
+        assert!(!ui.filter.active());
+        assert_eq!(listed(&recv).2, "");
+    }
+    #[test]
+    fn select_all_marks_what_is_shown_and_toggles_back() {
+        let mut ui = Ui::new(1).unwrap();
+        ui.loading = false;
+        ui.page = Arc::new(
+            (2..6)
+                .map(|id| entry(id, &format!("f{id}"), false))
+                .collect(),
+        );
+        let state = Snapshot::default();
+        let (send, _recv) = sync_channel(8);
+        let cancel = AtomicBool::new(false);
+        let select_all = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        ui.key(select_all, &state, &send, &cancel);
+        assert_eq!(ui.marked.len(), 4);
+        ui.key(select_all, &state, &send, &cancel);
+        assert!(ui.marked.is_empty());
+        ui.page = Arc::new(
+            (2..200)
+                .map(|id| entry(id, &format!("f{id}"), false))
+                .collect(),
+        );
+        ui.key(select_all, &state, &send, &cancel);
+        assert!(ui.marked.is_empty());
+        assert!(ui.notice.as_ref().unwrap().0.contains("/ narrows"));
+    }
+    #[test]
+    fn picker_text_fields_own_their_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("notes.txt"), b"a").unwrap();
+        let mut ui = Ui::new(1).unwrap();
+        ui.upload_dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let state = Snapshot::default();
+        let (send, recv) = sync_channel(4);
+        let cancel = AtomicBool::new(false);
+        ui.key(key(KeyCode::Char('u')), &state, &send, &cancel);
+        // Typing "u" into the filter must not start the upload.
+        for c in "/u".chars() {
+            ui.key(key(KeyCode::Char(c)), &state, &send, &cancel);
+        }
+        assert!(recv.try_recv().is_err());
+        let Some(Modal::Upload { picker, .. }) = &ui.modal else {
+            panic!("Expected the upload picker");
+        };
+        assert_eq!(picker.filter.text, "u");
+        // Esc clears the filter first, then closes the dialog.
+        ui.key(key(KeyCode::Esc), &state, &send, &cancel);
+        assert!(matches!(&ui.modal, Some(Modal::Upload { picker, .. }) if !picker.filter.active()));
+        // The same holds for a typed location.
+        ui.key(
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL),
+            &state,
+            &send,
+            &cancel,
+        );
+        ui.key(key(KeyCode::Char('u')), &state, &send, &cancel);
+        assert!(recv.try_recv().is_err());
+        ui.key(key(KeyCode::Esc), &state, &send, &cancel);
+        assert!(
+            matches!(&ui.modal, Some(Modal::Upload { picker, .. }) if picker.location_input.is_none())
+        );
+        ui.key(key(KeyCode::Esc), &state, &send, &cancel);
+        assert!(ui.modal.is_none());
     }
     #[test]
     fn download_dialog_requires_explicit_replacement_and_stays_in_app() {

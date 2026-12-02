@@ -39,6 +39,12 @@ fn sample(
                 job.files,
                 job.error
             );
+            ensure!(
+                job.size == Some(bytes as i64) && job.done == bytes as i64,
+                "Job total {:?} and progress {} disagree with {bytes} bytes",
+                job.size,
+                job.done
+            );
             let seconds = start.elapsed().as_secs_f64();
             eprintln!(
                 "{direction} sample={run} files={count} bytes={bytes} seconds={seconds:.3} MiB/s={:.3} files/s={:.2} first_observed_s={:?} tail_after_full_file_s={:?}",

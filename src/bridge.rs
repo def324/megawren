@@ -131,6 +131,14 @@ pub mod ffi {
             name: &str,
             offset: usize,
         ) -> Result<Vec<Entry>>;
+        fn matching_children(
+            self: Pin<&mut Client>,
+            parent: u64,
+            pattern: &str,
+            offset: usize,
+            limit: usize,
+        ) -> Result<Vec<Entry>>;
+        fn tree_size(self: Pin<&mut Client>, id: u64) -> Result<i64>;
         fn errors(self: Pin<&mut Client>) -> Result<String>;
         fn email(self: Pin<&mut Client>) -> Result<String>;
         fn preview(self: Pin<&mut Client>, id: u64, fd: i32, length: i64) -> Result<()>;

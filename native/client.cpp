@@ -480,6 +480,15 @@ Entry Client::info(uint64_t id) { auto n=impl->get(id); return entry(*impl->api,
 rust::Vec<Entry> Client::children(uint64_t id,size_t offset,size_t limit) {
     return impl->list(id,offset,limit,false);
 }
+rust::Vec<Entry> Client::matching_children(uint64_t parent, rust::Str pattern, size_t offset, size_t limit) {
+    const std::string query(pattern);
+    if(query.empty() || query.size()>255) throw std::runtime_error("Invalid filter");
+    return impl->list(parent, offset, limit, false, query.c_str());
+}
+int64_t Client::tree_size(uint64_t id) {
+    auto n=impl->get(id);
+    return static_cast<int64_t>(impl->api->getSize(n.get()));
+}
 rust::Vec<Entry> Client::named_children(uint64_t parent, rust::Str name, size_t offset) {
     const std::string query(name);
     return impl->list(parent, offset, 256, false, query.c_str());

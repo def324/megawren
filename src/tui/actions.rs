@@ -252,11 +252,17 @@ impl Ui {
         } else {
             self.root
         };
-        let (parent, offset) = self
+        let (parent, offset, filter) = self
             .other_location
             .as_ref()
-            .map(|location| (location.folders.last().unwrap().0, location.offset))
-            .unwrap_or((root, 0));
+            .map(|location| {
+                (
+                    location.folders.last().unwrap().0,
+                    location.offset,
+                    location.filter.text.clone(),
+                )
+            })
+            .unwrap_or((root, 0, String::new()));
         let request = self.request.wrapping_add(1);
         if !self.send(
             commands,
@@ -264,11 +270,14 @@ impl Ui {
                 request,
                 parent,
                 offset,
+                filter,
             },
         ) {
             return;
         }
+        self.filter_due = None;
         let next = self.other_location.take().unwrap_or(BrowserLocation {
+            filter: Default::default(),
             folders: vec![(root, String::new())],
             offset: 0,
             cursor: 0,
@@ -276,6 +285,13 @@ impl Ui {
             page: Arc::new(Vec::new()),
         });
         self.other_location = Some(BrowserLocation {
+            filter: std::mem::replace(
+                &mut self.filter,
+                super::filter::Filter {
+                    editing: false,
+                    ..next.filter
+                },
+            ),
             folders: std::mem::replace(&mut self.folders, next.folders),
             offset: self.offset,
             cursor: self.cursor,
@@ -296,6 +312,10 @@ impl Ui {
                 picker.paste_location(text)
             }
             Some(Modal::Action(Dialog::Name { value, .. })) => append(value, text, 255),
+            None if self.filter.editing => {
+                self.filter.push(text);
+                self.schedule_filter();
+            }
             _ => (),
         }
     }

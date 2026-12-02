@@ -1,7 +1,11 @@
-use super::model::MAX_SELECTION;
+use super::{
+    filter::{Filter, matches},
+    model::MAX_SELECTION,
+};
 use anyhow::{Context, Result, ensure};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
 };
@@ -19,7 +23,12 @@ pub struct Picker {
     pub viewport: std::cell::Cell<usize>,
     pub directory: PathBuf,
     pub entries: Vec<LocalEntry>,
+    /// Everything in the folder, and the part that passes the filter.
+    everything: Vec<(bool, String)>,
     names: Vec<(bool, String)>,
+    pub filter: Filter,
+    /// Filters left behind in other folders, restored on return.
+    filters: HashMap<PathBuf, String>,
     pub offset: usize,
     pub more: bool,
     pub cursor: usize,
@@ -37,7 +46,10 @@ impl Picker {
             viewport: std::cell::Cell::new(0),
             directory: fs::canonicalize(path)?,
             entries: Vec::new(),
+            everything: Vec::new(),
             names: Vec::new(),
+            filter: Filter::default(),
+            filters: HashMap::new(),
             offset: 0,
             more: false,
             cursor: 0,
@@ -68,8 +80,94 @@ impl Picker {
             }
         }
         names.sort_by_cached_key(|(folder, name)| (!folder, name.to_lowercase(), name.clone()));
-        self.names = names;
+        self.everything = names;
+        self.apply_filter();
+        Ok(())
+    }
+    fn apply_filter(&mut self) {
+        self.names = self
+            .everything
+            .iter()
+            .filter(|(_, name)| matches(&self.filter.text, name))
+            .cloned()
+            .collect();
+        self.offset = 0;
         self.show_page();
+    }
+    /// Items in the folder, and how many pass the filter.
+    pub fn counts(&self) -> (usize, usize) {
+        (self.names.len(), self.everything.len())
+    }
+    /// Text keys while the filter field has the keyboard; arrows and page keys
+    /// still move through the matches. Returns whether the key was used.
+    pub fn filter_key(&mut self, key: KeyEvent) -> bool {
+        match key.code {
+            KeyCode::Esc => {
+                self.filter = Filter::default();
+                self.apply_filter();
+            }
+            KeyCode::Enter => self.filter.editing = false,
+            KeyCode::Backspace => {
+                if self.filter.text.pop().is_some() {
+                    self.apply_filter();
+                } else {
+                    self.filter.editing = false;
+                }
+            }
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                self.filter.text.clear();
+                self.apply_filter();
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.filter.push(&c.to_string());
+                self.apply_filter();
+            }
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown => return false,
+            _ => (),
+        }
+        true
+    }
+    pub fn clear_filter(&mut self) {
+        self.filter = Filter::default();
+        self.apply_filter();
+    }
+    /// Ctrl+A selects every match in the folder, or clears them when all
+    /// already are.
+    pub fn select_all(&mut self) -> Result<()> {
+        if self.directory_only {
+            return Ok(());
+        }
+        let shown: Vec<PathBuf> = self
+            .names
+            .iter()
+            .map(|(_, name)| self.directory.join(name))
+            .filter(|path| {
+                !self
+                    .selected
+                    .iter()
+                    .any(|p| p != path && path.starts_with(p))
+            })
+            .collect();
+        if !shown.is_empty() && shown.iter().all(|p| self.selected.contains(p)) {
+            for path in &shown {
+                self.selected.remove(path);
+            }
+            return Ok(());
+        }
+        let missing = shown.iter().filter(|p| !self.selected.contains(*p)).count();
+        ensure!(
+            self.selected.len() + missing <= MAX_SELECTION,
+            "{} items shown. Select up to {MAX_SELECTION} at a time; / narrows the list.",
+            shown.len()
+        );
+        for path in shown {
+            self.selected.retain(|p| !p.starts_with(&path));
+            self.selected.insert(path);
+        }
         Ok(())
     }
     fn show_page(&mut self) {
@@ -125,10 +223,16 @@ impl Picker {
         let previous = self.directory.clone();
         self.directory = fs::canonicalize(path)?;
         let offset = std::mem::take(&mut self.offset);
+        let filter = std::mem::take(&mut self.filter);
+        self.filter.text = self.filters.remove(&self.directory).unwrap_or_default();
         if let Err(e) = self.reload() {
+            self.filter = filter;
             self.directory = previous;
             self.offset = offset;
             return Err(e);
+        }
+        if filter.active() && previous != self.directory {
+            self.filters.insert(previous, filter.text);
         }
         Ok(())
     }
@@ -234,6 +338,11 @@ impl Picker {
         Ok(())
     }
     pub fn paste_location(&mut self, text: &str) {
+        if self.filter.editing {
+            self.filter.push(text);
+            self.apply_filter();
+            return;
+        }
         if let Some(input) = self.location_input.as_mut() {
             for c in text.chars().filter(|c| !c.is_control()) {
                 if input.len() + c.len_utf8() > 32768 {
@@ -278,6 +387,54 @@ mod tests {
         assert_eq!(names.len(), PAGE + 3);
         picker.page(false).unwrap();
         assert!(picker.more);
+    }
+    fn type_filter(p: &mut Picker, text: &str) {
+        p.filter.editing = true;
+        for c in text.chars() {
+            assert!(p.filter_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)));
+        }
+        p.filter_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    }
+    #[test]
+    fn filtering_narrows_every_page_and_survives_a_visit_to_a_subfolder() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in 0..PAGE * 3 {
+            fs::write(tmp.path().join(format!("photo-{n:04}.jpg")), b"").unwrap();
+        }
+        fs::write(tmp.path().join("Notes.TXT"), b"").unwrap();
+        fs::create_dir(tmp.path().join("trip")).unwrap();
+        let mut p = Picker::new(tmp.path(), false).unwrap();
+        type_filter(&mut p, "*0?1.JPG");
+        let names: Vec<_> = p
+            .entries
+            .iter()
+            .filter(|e| !e.parent)
+            .map(|e| e.name.clone())
+            .collect();
+        assert_eq!(p.counts(), (names.len(), PAGE * 3 + 2));
+        assert!(names.contains(&"photo-0041.jpg".to_string()));
+        assert_eq!(names.len(), 10);
+        assert!(names.iter().all(|n| n.ends_with("1.jpg")));
+        assert!(!p.filter.editing);
+        p.select_all().unwrap();
+        assert_eq!(p.selected.len(), names.len());
+        p.select_all().unwrap();
+        assert!(p.selected.is_empty());
+        p.clear_filter();
+        type_filter(&mut p, "tri");
+        p.cursor = p.entries.iter().position(|e| e.name == "trip").unwrap();
+        p.open().unwrap();
+        assert!(!p.filter.active());
+        p.parent().unwrap();
+        assert_eq!(p.filter.text, "tri");
+        assert_eq!(p.entries[p.cursor].name, "trip");
+        assert!(p.filter_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        assert_eq!(p.counts().0, PAGE * 3 + 2);
+        type_filter(&mut p, "photo");
+        assert!(
+            p.select_all().is_err(),
+            "more matches than one selection allows"
+        );
     }
     #[test]
     fn parent_row_is_navigation_only_and_location_paste_is_bounded() {

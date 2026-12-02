@@ -303,9 +303,7 @@ impl<R: Remote> Engine<'_, R> {
                             self.notice(e.to_string());
                         }
                     }
-                    if let Some((r, p, o)) = self.current {
-                        self.page(r, p, o);
-                    }
+                    self.relist();
                     let _ = self.remote.refresh_account();
                 }
             }

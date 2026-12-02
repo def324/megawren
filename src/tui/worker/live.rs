@@ -237,6 +237,25 @@ fn live_previews_and_grouped_actions() -> Result<()> {
             );
             entries.push(entry);
         }
+        // Folder filters and sizes come from the SDK's index.
+        let names = |rows: Vec<Entry>| rows.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        ensure!(
+            names(Remote::search(&mut remote, folder, "*.PNG", 0, 256)?) == ["image.png"],
+            "Wildcard filter matched the wrong files"
+        );
+        ensure!(
+            names(Remote::search(&mut remote, folder, "OTES", 0, 256)?) == ["notes.txt"],
+            "Text filter matched the wrong files"
+        );
+        let listed: i64 = Remote::list(&mut remote, folder, 0, 256)?
+            .iter()
+            .filter(|e| !e.folder)
+            .map(|e| e.size)
+            .sum();
+        ensure!(
+            Remote::tree_size(&mut remote, folder)? == listed,
+            "Folder size differs from its files"
+        );
         for entry in &entries {
             let plan = crate::preview::plan(&entry.name, entry.size, false)?;
             let file = Remote::preview_file(&mut remote)?;

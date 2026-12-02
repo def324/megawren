@@ -152,6 +152,8 @@ pub(crate) struct Status<W: Write> {
     started: Instant,
     delay: Duration,
     painted: Option<String>,
+    /// Shown after the progress, such as " · 4 min left".
+    note: String,
     output: W,
 }
 impl Status<io::Stderr> {
@@ -185,8 +187,12 @@ impl<W: Write> Status<W> {
             started,
             delay: STATUS_DELAY,
             painted: None,
+            note: String::new(),
             output,
         }
+    }
+    pub(crate) fn note(&mut self, note: String) {
+        self.note = note;
     }
     pub(crate) fn show(&mut self, state: &ffi::Event, cancelling: bool, now: Instant) {
         if crate::feedback::progress(
@@ -206,7 +212,7 @@ impl<W: Write> Status<W> {
         } else if state.retry != 0 {
             format!("{}… retrying", self.stage)
         } else {
-            self.stage.progress(state)
+            self.stage.progress(state) + &self.note
         };
         if !cancelling
             && state.retry == 0

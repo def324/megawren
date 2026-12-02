@@ -36,6 +36,14 @@ fn export(path: &Path, ui: &Ui, state: &Snapshot, width: u16, height: u16) {
     terminal.draw(|f| view::draw(f, ui, state)).unwrap();
     let buffer = terminal.backend().buffer();
     write_svg(path, buffer, width, height);
+    // A plain-text copy for reviewing layouts without an SVG viewer.
+    let text: String = (0..height)
+        .map(|y| {
+            let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+            row.trim_end().to_owned() + "\n"
+        })
+        .collect();
+    std::fs::write(path.with_extension("txt"), text).unwrap();
 }
 fn write_svg(path: &Path, buffer: &ratatui::buffer::Buffer, width: u16, height: u16) {
     let mut svg = format!(
@@ -330,4 +338,163 @@ fn export_visual_fixtures() {
         110,
         28,
     );
+}
+
+#[test]
+#[ignore = "writes offline visual fixtures to target/tui-preview"]
+fn export_filter_and_estimate_fixtures() {
+    let root = std::env::current_dir().unwrap().join("target/tui-preview");
+    std::fs::create_dir_all(&root).unwrap();
+    let entry = |id: u64, name: &str, folder: bool, size: i64| Entry {
+        id,
+        name: name.into(),
+        folder,
+        size,
+        modified: 1_794_924_000,
+        shared: false,
+        exported: false,
+        parent: 1,
+        fingerprint: String::new(),
+    };
+    let mut ui = Ui::new(1).unwrap();
+    ui.loading = false;
+    ui.page = Arc::new(vec![
+        entry(2, "Documents", true, 0),
+        entry(3, "documentary.mkv", false, 1_283_457_023),
+        entry(4, "docs-2026.pdf", false, 92_160),
+    ]);
+    let mut state = Snapshot {
+        account: Some(crate::preview::redact_account("robin42@example.com")),
+        connection: Connection::Ready,
+        storage: Some(Storage {
+            used: 169 * 1024_i64.pow(4) / 10,
+            total: 20 * 1024_i64.pow(4),
+        }),
+        ..Snapshot::default()
+    };
+    ui.filter = super::filter::Filter {
+        text: "doc".into(),
+        editing: true,
+    };
+    export(&root.join("filter-typing.svg"), &ui, &state, 120, 30);
+    ui.filter.editing = false;
+    export(&root.join("filter-kept.svg"), &ui, &state, 120, 30);
+    export(&root.join("filter-kept-compact.svg"), &ui, &state, 70, 24);
+    let matches = ui.page.clone();
+    ui.page = Arc::default();
+    ui.filter.text = "invoice".into();
+    export(&root.join("filter-empty.svg"), &ui, &state, 120, 30);
+    ui.page = matches;
+    ui.filter = Default::default();
+    let items: Arc<[TransferItem]> = vec![
+        TransferItem {
+            name: "Holiday 2026".into(),
+            size: None,
+            folder: true,
+        },
+        TransferItem {
+            name: "documentary.mkv".into(),
+            size: Some(1_283_457_023),
+            folder: false,
+        },
+    ]
+    .into();
+    state.jobs.push_back(JobView {
+        id: 1,
+        direction: Direction::Download,
+        items,
+        current_item: Some(0),
+        name: "Holiday 2026 (+1)".into(),
+        file: "beach-0412.jpg".into(),
+        destination: "/Users/robin/Downloads".into(),
+        state: JobState::Transferring,
+        bytes: 2_621_440,
+        total: 4_194_304,
+        speed: 9_437_184.0,
+        done: 734_003_200,
+        size: Some(2_380_000_000),
+        files: 112,
+        folders: 4,
+        error: None,
+    });
+    state.jobs.push_back(JobView {
+        id: 2,
+        direction: Direction::Upload,
+        items: vec![TransferItem {
+            name: "notes.md".into(),
+            size: Some(4096),
+            folder: false,
+        }]
+        .into(),
+        current_item: None,
+        name: "notes.md".into(),
+        file: String::new(),
+        destination: "/Documents".into(),
+        state: JobState::Queued,
+        bytes: 0,
+        total: 0,
+        speed: 0.0,
+        done: 0,
+        size: Some(4096),
+        files: 0,
+        folders: 0,
+        error: None,
+    });
+    export(&root.join("estimate.svg"), &ui, &state, 120, 30);
+    export(&root.join("estimate-compact.svg"), &ui, &state, 70, 24);
+    ui.modal = Some(Modal::Transfers {
+        selected: state.preferred_transfer(),
+        cancellation: None,
+    });
+    export(&root.join("estimate-transfers.svg"), &ui, &state, 100, 28);
+    ui.modal = None;
+    state.jobs.pop_back();
+    state.jobs[0].items = vec![TransferItem {
+        name: "documentary.mkv".into(),
+        size: Some(1_283_457_023),
+        folder: false,
+    }]
+    .into();
+    state.jobs[0].name = "documentary.mkv".into();
+    state.jobs[0].file = "documentary.mkv".into();
+    state.jobs[0].size = Some(1_283_457_023);
+    state.jobs[0].done = 734_003_200;
+    state.jobs[0].bytes = 734_003_200;
+    state.jobs[0].total = 1_283_457_023;
+    export(&root.join("estimate-single.svg"), &ui, &state, 120, 30);
+    ui.modal = Some(Modal::Transfers {
+        selected: state.preferred_transfer(),
+        cancellation: None,
+    });
+    export(
+        &root.join("estimate-single-transfers.svg"),
+        &ui,
+        &state,
+        100,
+        28,
+    );
+    ui.modal = None;
+    let local = root.join("local-photos");
+    std::fs::create_dir_all(&local).unwrap();
+    for n in 0..40 {
+        std::fs::write(local.join(format!("IMG_{:04}.jpg", 4100 + n)), b"").unwrap();
+        std::fs::write(local.join(format!("IMG_{:04}.mov", 4100 + n)), b"").unwrap();
+    }
+    ui.upload_dir = local;
+    ui.open_upload();
+    let Some(Modal::Upload { picker, .. }) = ui.modal.as_mut() else {
+        panic!()
+    };
+    picker.filter.editing = true;
+    picker.paste_location("41?2*.jpg");
+    export(&root.join("upload-filter-typing.svg"), &ui, &state, 120, 30);
+    let Some(Modal::Upload { picker, .. }) = ui.modal.as_mut() else {
+        panic!()
+    };
+    picker.filter_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    picker.select_all().unwrap();
+    export(&root.join("upload-filter.svg"), &ui, &state, 120, 30);
 }

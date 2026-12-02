@@ -174,6 +174,8 @@ fn transfer(id: u64, direction: Direction, file: &Entry, destination: &str) -> J
         total: file.size,
         bytes: 0,
         speed: 0.,
+        done: 0,
+        size: Some(file.size),
         state: JobState::Queued,
         files: 0,
         folders: 0,
@@ -184,6 +186,7 @@ fn transfer(id: u64, direction: Direction, file: &Entry, destination: &str) -> J
 
 fn advance(job: &mut JobView, elapsed_ms: u32, duration_ms: u32) {
     job.bytes = job.total * i64::from(elapsed_ms) / i64::from(duration_ms);
+    job.done = job.bytes;
     if elapsed_ms == duration_ms {
         job.state = JobState::Complete;
         job.files = 1;
