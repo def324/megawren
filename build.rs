@@ -3,6 +3,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MEGAWREN_BUILD_ROOT");
     for file in [
         "src/bridge.rs",
+        "scripts/sdk-checked-children.patch",
         "native/client.hpp",
         "native/client.cpp",
         "native/cache.hpp",

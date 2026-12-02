@@ -47,7 +47,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libcrypto++-dev libsodium-dev libsqlite3-dev libcurl4-openssl-dev libicu-dev libssl-dev patchelf
+          sudo apt-get install -y rsync pkg-config libcrypto++-dev libsodium-dev libsqlite3-dev libcurl4-openssl-dev libicu-dev libssl-dev patchelf
           command -v cmake || sudo apt-get install -y cmake
       - if: runner.os == 'macOS'
         run: |
@@ -119,7 +119,7 @@ jobs:
           rustup toolchain list --quiet | grep -v -x "$active" | xargs -r -n1 rustup toolchain uninstall
       - run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libcrypto++-dev libsodium-dev libsqlite3-dev libcurl4-openssl-dev libicu-dev libssl-dev
+          sudo apt-get install -y rsync pkg-config libcrypto++-dev libsodium-dev libsqlite3-dev libcurl4-openssl-dev libicu-dev libssl-dev
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: ubuntu-24.04-sdk
@@ -170,7 +170,7 @@ jobs:
       - run: rustup toolchain install "$NIGHTLY" --profile minimal
       - run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libcrypto++-dev libsodium-dev libsqlite3-dev libcurl4-openssl-dev libicu-dev libssl-dev
+          sudo apt-get install -y rsync pkg-config libcrypto++-dev libsodium-dev libsqlite3-dev libcurl4-openssl-dev libicu-dev libssl-dev
       - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: ubuntu-24.04-sdk

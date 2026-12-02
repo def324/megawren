@@ -158,7 +158,7 @@ Use rustup and a C++20 compiler. The checkout selects its [Rust toolchain](rust-
 brew install cmake pkgconf cryptopp libsodium sqlite curl icu4c
 
 # Ubuntu or Debian
-sudo apt install build-essential cmake pkg-config libcrypto++-dev libsodium-dev libsqlite3-dev libcurl4-openssl-dev libicu-dev libssl-dev
+sudo apt install build-essential cmake rsync pkg-config libcrypto++-dev libsodium-dev libsqlite3-dev libcurl4-openssl-dev libicu-dev libssl-dev
 ```
 
 Build the SDK and launch Megawren from the checkout.

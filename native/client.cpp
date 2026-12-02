@@ -301,6 +301,7 @@ struct Client::Impl : MegaRequestListener, MegaTransferListener, MegaGlobalListe
     }
     rust::Vec<Entry> list(uint64_t id, size_t offset, size_t limit, bool onlyFolders, const char* name = nullptr) {
         if(limit==0 || limit>256) throw std::runtime_error("Invalid directory page size");
+        std::unique_ptr<MegaApiLock> sdkLock(api->getMegaApiLock(true));
         auto n=get(id);
         if(!n->isFolder()) throw std::runtime_error("Expected a remote folder");
         std::unique_ptr<MegaSearchFilter> filter(MegaSearchFilter::createInstance());
@@ -308,10 +309,11 @@ struct Client::Impl : MegaRequestListener, MegaTransferListener, MegaGlobalListe
         if(name) filter->byName(name);
         if(onlyFolders) filter->byNodeType(MegaNode::TYPE_FOLDER);
         std::unique_ptr<MegaSearchPage> page(MegaSearchPage::createInstance(offset,limit));
-        std::unique_ptr<MegaNodeList> list(api->getChildren(filter.get(),MegaApi::ORDER_DEFAULT_ASC,nullptr,page.get()));
+        std::unique_ptr<MegaNodeList> list(api->getChildrenChecked(filter.get(),MegaApi::ORDER_DEFAULT_ASC,page.get()));
         rust::Vec<Entry> out;
         size_t bytes=0;
-        if(list) for(int i=0;i<list->size();++i) {
+        if (!list) throw std::runtime_error("Could not read directory page from the MEGA index");
+        for(int i=0;i<list->size();++i) {
             auto row=entry(*api, *list->get(i));
             bytes += row.name.size() + sizeof(Entry);
             if(bytes > 1024*1024) throw std::runtime_error("Directory page metadata exceeds safety limit");
@@ -441,6 +443,7 @@ void Client::change(uint8_t kind,uint64_t source,uint64_t parent,rust::Str name,
     if(kind<1 || kind>7) throw std::runtime_error("Unknown file action");
     if(epoch!=generation()) throw std::runtime_error("Cloud changed; review the action again");
     auto plan=impl->plan(kind,source,parent,name);
+    std::unique_ptr<MegaApiLock> sdkLock(impl->api->getMegaApiLock(true));
     if(epoch!=generation()) throw std::runtime_error("Cloud changed; review the action again");
     impl->begin();impl->submit(kind,plan);
 }
@@ -456,6 +459,7 @@ void Client::change_many(uint8_t kind,rust::Slice<const uint64_t> sources,rust::
         auto& plan=plans.back();
         if(kind!=4 && !destinations.insert({parents[i],kind==3?plan.name:std::string(plan.node->getName())}).second) throw std::runtime_error("Selected items have conflicting names");
     }
+    std::unique_ptr<MegaApiLock> sdkLock(impl->api->getMegaApiLock(true));
     if(epoch!=generation()) throw std::runtime_error("Cloud changed; review the action again");
     impl->begin();
     {std::lock_guard lock(impl->mutex);impl->batch=true;impl->requests=plans.size();impl->state.total=plans.size();}
@@ -497,10 +501,6 @@ void Client::download(uint64_t id,rust::Str path) {
     impl->begin(true); impl->token.reset(MegaCancelToken::createInstance());
     impl->api->startDownload(n.get(),p.c_str(),nullptr,nullptr,false,impl->token.get(),
         MegaTransfer::COLLISION_CHECK_ASSUMEDIFFERENT,MegaTransfer::COLLISION_RESOLUTION_NEW_WITH_N,false,impl.get());
-}
-bool Client::exists(uint64_t parent,rust::Str name) {
-    auto n=impl->get(parent);
-    return bool(std::unique_ptr<MegaNode>(impl->api->getChildNode(n.get(),std::string(name).c_str())));
 }
 rust::String Client::errors() {
     std::lock_guard lock(impl->mutex); return rust::String(impl->errors);

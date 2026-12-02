@@ -17,7 +17,7 @@ cache="$root/target/static-cache"
 export CCACHE_DIR="$cache/ccache" CARGO_HOME="$cache/cargo" RUSTUP_HOME="$cache/rustup"
 export CARGO_INCREMENTAL=0
 
-apk add --no-cache bash build-base cmake samurai pkgconf perl python3 git \
+apk add --no-cache bash build-base cmake samurai pkgconf perl python3 git rsync \
     linux-headers rustup unzip xz ccache \
     openssl-dev openssl-libs-static sqlite-dev sqlite-static icu icu-dev icu-static icu-data-en \
     libsodium-dev libsodium-static zlib-dev zlib-static

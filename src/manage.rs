@@ -184,22 +184,37 @@ fn submit(
     let total = sources.len();
     for start in (0..total).step_by(BATCH) {
         let end = (start + BATCH).min(total);
-        backend.check_generation(epoch)?;
-        if end - start == 1 {
-            backend
-                .api()
-                .change(kind, sources[start], parents[start], &names[start], epoch)?;
-        } else {
-            backend.api().change_many(
-                kind,
-                &sources[start..end],
-                &parents[start..end],
-                &names[start..end],
-                epoch,
-            )?;
-        }
+        submit_batch(
+            backend,
+            kind,
+            epoch,
+            &sources[start..end],
+            &parents[start..end],
+            &names[start..end],
+        )?;
         finish(backend, stage, start, end - start, total)?;
         epoch = backend.api().generation();
+    }
+    Ok(())
+}
+
+fn submit_batch(
+    backend: &mut Backend,
+    kind: u8,
+    epoch: u64,
+    sources: &[u64],
+    parents: &[u64],
+    names: &[String],
+) -> Result<()> {
+    backend.check_generation(epoch)?;
+    if sources.len() == 1 {
+        backend
+            .api()
+            .change(kind, sources[0], parents[0], &names[0], epoch)?;
+    } else {
+        backend
+            .api()
+            .change_many(kind, sources, parents, names, epoch)?;
     }
     Ok(())
 }
@@ -352,6 +367,37 @@ fn contents_are_private(backend: &mut Backend, folder: u64, path: &str) -> Resul
     Ok(())
 }
 
+fn submit_trash_batch(backend: &mut Backend, batch: &[Item], preflight: Option<u64>) -> Result<()> {
+    // The first batch uses the original preflight. Each later batch reviews its
+    // operands against the current tree, then submits against that same generation.
+    let epoch = if let Some(epoch) = preflight {
+        epoch
+    } else {
+        let epoch = backend.api().generation();
+        for source in batch {
+            let resolved = item(backend, &source.path)?;
+            ensure!(
+                resolved.entry.id == source.entry.id,
+                "{} changed after removal was reviewed",
+                display(&source.path)
+            );
+            if resolved.entry.folder {
+                contents_are_private(backend, resolved.entry.id, &resolved.path)?;
+            }
+        }
+        epoch
+    };
+    let ids: Vec<_> = batch.iter().map(|item| item.entry.id).collect();
+    submit_batch(
+        backend,
+        TRASH,
+        epoch,
+        &ids,
+        &vec![0; ids.len()],
+        &vec![String::new(); ids.len()],
+    )
+}
+
 /// Moves each item to the Rubbish Bin. Folders need `recursive`.
 pub fn rm(backend: &mut Backend, paths: &[String], recursive: bool) -> Result<()> {
     let epoch = backend.api().generation();
@@ -366,16 +412,21 @@ pub fn rm(backend: &mut Backend, paths: &[String], recursive: bool) -> Result<()
             contents_are_private(backend, item.entry.id, &item.path)?;
         }
     }
-    let ids: Vec<u64> = items.iter().map(|i| i.entry.id).collect();
-    submit(
-        backend,
-        TRASH,
-        Stage::Trashing,
-        epoch,
-        &ids,
-        &vec![0; ids.len()],
-        &vec![String::new(); ids.len()],
-    )
+    for (index, batch) in items.chunks(BATCH).enumerate() {
+        let before = index * BATCH;
+        if let Err(error) = submit_trash_batch(backend, batch, (before == 0).then_some(epoch)) {
+            if before == 0 {
+                return Err(error);
+            }
+            let message = format!(
+                "Removal stopped after {before} of {} items: {error}",
+                items.len()
+            );
+            return Err(error.context(message));
+        }
+        finish(backend, Stage::Trashing, before, batch.len(), items.len())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -503,6 +554,18 @@ mod tests {
             ensure!(
                 relocate(&mut backend, &ps(&["/a"]), &p("/a/b"), false).is_err(),
                 "a folder moved into itself"
+            );
+            // A replacement at a reviewed path must survive a later removal batch.
+            let original = items(&mut backend, &ps(&["/x"]))?;
+            relocate(&mut backend, &ps(&["/x"]), &p("/original"), false)?;
+            mkdir(&mut backend, &ps(&["/x"]), false)?;
+            fails(
+                submit_trash_batch(&mut backend, &original, None),
+                "changed after removal",
+            )?;
+            ensure!(
+                backend.resolve(&p("/original")).is_ok() && backend.resolve(&p("/x")).is_ok(),
+                "stale review moved an item"
             );
             fails(rm(&mut backend, &ps(&["/a"]), false), "rm -r")?;
             rm(&mut backend, &ps(&["/a", "/x"]), true)?;

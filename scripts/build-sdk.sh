@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 sdk=${MEGAWREN_SDK_SOURCE:-"$root/vendor/mega"}
 # Package managers can supply their own checksum-verified SDK source archive.
 if [ -z "${MEGAWREN_SDK_SOURCE:-}" ]; then
@@ -12,7 +12,7 @@ if [ -z "${MEGAWREN_SDK_SOURCE:-}" ]; then
 fi
 export PKG_CONFIG_PATH="$root/target/native-prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 if [ "$(uname -s)" = Darwin ]; then
-    export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-15.0}
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 fi
 if ! pkg-config --exists libcrypto++ && { [ -n "${CRYPTOPP_PREFIX:-}" ] || command -v brew >/dev/null; }; then
     # Crypto++ uses a different pkg-config module name in Homebrew.
@@ -31,10 +31,24 @@ EOF
     export PKG_CONFIG_PATH="$root/target/brew-pkgconfig:$PKG_CONFIG_PATH"
 fi
 if [ "$(uname -s)" = Darwin ] && [ -z "${CMAKE_PREFIX_PATH:-}" ] && command -v brew >/dev/null; then
-    export CMAKE_PREFIX_PATH="$(brew --prefix icu4c)"
+    CMAKE_PREFIX_PATH="$(brew --prefix icu4c)"
+    export CMAKE_PREFIX_PATH
 fi
+# Stage the SDK patch without changing the submodule or a package manager's sources.
+patched="$root/target/sdk-source"
+build="$root/target/sdk-build/checked"
+patchfile="$root/scripts/sdk-checked-children.patch"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+sed -n 's|^+++ b/||p' "$patchfile" >"$scratch/files"
+mkdir -p "$patched" "$scratch/source"
+rsync -a --files-from="$scratch/files" "$sdk/" "$scratch/source/"
+(cd "$scratch/source" && GIT_CEILING_DIRECTORIES="$scratch" git apply --no-index "$patchfile")
+rsync -a --delete --exclude=.git --exclude-from="$scratch/files" "$sdk/" "$patched/"
+rsync -rc "$scratch/source/" "$patched/"
+sdk=$patched
 # All dependency downloads are explicit. This script only configures/builds.
-cmake -S "$sdk" -B "$root/target/sdk-build" \
+cmake -S "$sdk" -B "$build" \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
     "-DCMAKE_CXX_FLAGS=${CXXFLAGS-} \"-ffile-prefix-map=$HOME=/build\" \"-ffile-prefix-map=$root=/src/megawren\"" \
     "-DCMAKE_C_FLAGS=${CFLAGS-} \"-ffile-prefix-map=$HOME=/build\" \"-ffile-prefix-map=$root=/src/megawren\"" \
@@ -47,19 +61,19 @@ cmake -S "$sdk" -B "$root/target/sdk-build" \
     -DUSE_FREEIMAGE=OFF -DUSE_FFMPEG=OFF -DUSE_PDFIUM=OFF \
     -DUSE_LIBUV=OFF -DUSE_READLINE=OFF -DWITH_FUSE=OFF \
     -DMEGA_USE_WSUPLOAD=OFF "$@"
-cmake --build "$root/target/sdk-build" --parallel "${BUILD_JOBS:-4}"
+cmake --build "$build" --parallel "${BUILD_JOBS:-4}"
 # This pinned SDK generates pkg-config metadata but has no install rules.
 mkdir -p "$root/target/sdk/include" "$root/target/sdk/lib/pkgconfig"
 cp "$sdk/include/megaapi.h" "$root/target/sdk/include/"
-cp "$root/target/sdk-build/sdklib.pc" "$root/target/sdk/lib/pkgconfig/"
+cp "$build/sdklib.pc" "$root/target/sdk/lib/pkgconfig/"
 case $(uname -s) in
-    Darwin) cp -P "$root"/target/sdk-build/libSDKlib*.dylib "$root/target/sdk/lib/" ;;
+    Darwin) cp -P "$build"/libSDKlib*.dylib "$root/target/sdk/lib/" ;;
     Linux)
         # The static Linux build passes -DBUILD_SHARED_LIBS=OFF and gets an archive.
-        if [ -e "$root/target/sdk-build/libSDKlib.a" ]; then
-            cp "$root/target/sdk-build/libSDKlib.a" "$root/target/sdk/lib/"
+        if [ -e "$build/libSDKlib.a" ]; then
+            cp "$build/libSDKlib.a" "$root/target/sdk/lib/"
         else
-            cp -P "$root"/target/sdk-build/libSDKlib.so* "$root/target/sdk/lib/"
+            cp -P "$build"/libSDKlib.so* "$root/target/sdk/lib/"
         fi ;;
     *) echo 'Native packaging script currently supports Unix hosts.' >&2; exit 1 ;;
 esac

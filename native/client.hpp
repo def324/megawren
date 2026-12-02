@@ -38,7 +38,6 @@ public:
     Entry public_entry();
     void download(uint64_t id, rust::Str path);
     rust::Vec<Entry> named_children(uint64_t parent, rust::Str name, size_t offset);
-    bool exists(uint64_t parent,rust::Str name);
     rust::String errors();
     rust::String email();
     void preview(uint64_t id, int32_t fd, int64_t length);

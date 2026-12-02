@@ -1320,7 +1320,7 @@ pub fn run(
     let mut engine = Engine::new(remote, shared);
     engine.interrupt = Some(cancel);
     while !engine.closing && !cancel.load(Ordering::Relaxed) && !snapshot(&engine.shared).closed {
-        match commands.recv_timeout(Duration::from_millis(50)) {
+        match commands.recv_timeout(engine.command_wait()) {
             Ok(command) => engine.command(command),
             Err(RecvTimeoutError::Timeout) => (),
             Err(RecvTimeoutError::Disconnected) => break,
@@ -1374,6 +1374,7 @@ mod tests {
         in_bin: bool,
         changes: Vec<(u8, u64, u64, String)>,
         stats_override: Option<(i64, i64)>,
+        unreadable_folder: Option<u64>,
         tree: Option<std::collections::BTreeMap<u64, Vec<Entry>>>,
         connection_code: i32,
     }
@@ -1508,6 +1509,10 @@ mod tests {
             Ok(())
         }
         fn list(&mut self, id: u64, offset: usize, limit: usize) -> Result<Vec<Entry>> {
+            ensure!(
+                self.unreadable_folder != Some(id),
+                "Could not read directory page from the MEGA index"
+            );
             if let Some(tree) = &self.tree {
                 return Ok(tree
                     .get(&id)
@@ -1641,6 +1646,44 @@ mod tests {
         assert_eq!(state.jobs[0].files, 1);
         assert_eq!(fs::read(base.join("test.txt")).unwrap(), b"payload");
         assert!(!base.join("folder/test.txt").exists());
+    }
+    #[test]
+    fn unreadable_directory_fails_download_and_blocks_removal_review() {
+        let shared = shared();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut remote = Fake {
+            unreadable_folder: Some(3),
+            ..Fake::default()
+        };
+        let mut engine = Engine::new(&mut remote, shared.clone());
+        engine
+            .enqueue(Command::Download {
+                entry: entry(3),
+                destination: tmp.path().canonicalize().unwrap(),
+                overwrite: false,
+            })
+            .unwrap();
+        tick_with_disk(&mut engine);
+        let job = &snapshot(&shared).jobs[0];
+        assert_eq!(job.state, JobState::Failed);
+        assert!(job.error.as_ref().unwrap().contains("directory page"));
+
+        engine.command(Command::Inspect {
+            request: 8,
+            selection: selection(3),
+            review: true,
+        });
+        engine.tick();
+        assert!(
+            snapshot(&shared)
+                .details
+                .unwrap()
+                .error
+                .unwrap()
+                .contains("directory page")
+        );
+        assert!(engine.reviewed.is_none());
+        assert!(engine.remote.changes.is_empty());
     }
     #[test]
     fn release_queued_download_refuses_renamed_source() {
@@ -2012,9 +2055,12 @@ mod tests {
             selection: selection(3),
             review: true,
         });
+        assert!(engine.command_wait() > Duration::ZERO);
         engine.tick();
         assert!(engine.reviewed.is_none());
+        assert_eq!(engine.command_wait(), Duration::ZERO);
         let review = reviewed(&mut engine);
+        assert!(engine.command_wait() > Duration::ZERO);
         assert_eq!(review.checked, 71);
         assert_eq!(review.stats.as_ref().unwrap().files, 70);
         assert!(engine.remote.changes.is_empty());

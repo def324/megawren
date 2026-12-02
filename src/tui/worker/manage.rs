@@ -251,6 +251,14 @@ impl<R: Remote> Engine<'_, R> {
         review.details.review_ready = review.destructive;
         Ok(true)
     }
+    pub(super) fn command_wait(&self) -> Duration {
+        if self.inspection.as_ref().is_some_and(|r| !r.waiting_stats) {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(50)
+        }
+    }
+
     pub(super) fn management_tick(&mut self) {
         if self
             .reviewed

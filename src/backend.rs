@@ -283,9 +283,6 @@ impl Backend {
         Ok(entries)
     }
     pub fn find(&mut self, id: u64, name: &str) -> Result<Option<ffi::Entry>> {
-        if !self.api().exists(id, name)? {
-            return Ok(None);
-        }
         let epoch = self.api().generation();
         let found = unique_named(name, |offset| {
             crate::input::check(&self.cancel)?;

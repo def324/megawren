@@ -131,7 +131,6 @@ pub mod ffi {
             name: &str,
             offset: usize,
         ) -> Result<Vec<Entry>>;
-        fn exists(self: Pin<&mut Client>, parent: u64, name: &str) -> Result<bool>;
         fn errors(self: Pin<&mut Client>) -> Result<String>;
         fn email(self: Pin<&mut Client>) -> Result<String>;
         fn preview(self: Pin<&mut Client>, id: u64, fd: i32, length: i64) -> Result<()>;

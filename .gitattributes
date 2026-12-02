@@ -1,0 +1,2 @@
+# Unified diff context lines carry an extra leading space.
+scripts/*.patch -whitespace
