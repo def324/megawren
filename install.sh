@@ -142,12 +142,13 @@ fi
 
 if [ -n "$bin" ] && [ -L "$bin" ]; then
     case $(readlink "$bin") in
-        "$data"/*) rm -f -- "$bin"; echo "Removed $bin" ;;
+        "$data/current/bin/megawren") rm -f -- "$bin"; echo "Removed $bin" ;;
     esac
 fi
-if [ -n "$data" ] && [ -f "$data/install-receipt" ]; then
-    rm -rf -- "$data"
-    echo "Removed $data"
+if [ -n "$data" ] && [ ! -L "$data" ] && [ -f "$data/install-receipt" ]; then
+    rm -rf -- "$data/current"
+    rm -f -- "$data/install-receipt" "$data/uninstall.sh"
+    if rmdir "$data" 2>/dev/null; then echo "Removed $data"; else echo "Kept other files in $data"; fi
 fi
 if command -v megawren >/dev/null 2>&1; then
     echo "Another megawren is still on your PATH: $(command -v megawren)"
@@ -160,11 +161,23 @@ EOF
     chmod 755 "$1"
 }
 
+managed_install() {
+    [ -d "$data" ] && [ ! -L "$data" ] &&
+        [ -f "$data/install-receipt" ] && [ ! -L "$data/install-receipt" ] &&
+        [ -f "$data/uninstall.sh" ] && [ ! -L "$data/uninstall.sh" ] && [ -x "$data/uninstall.sh" ] &&
+        grep -Fxq "bin=$bin" "$data/install-receipt" && grep -Fxq "data=$data" "$data/install-receipt"
+}
+
 uninstall() {
     data="$prefix/share/megawren"
-    if [ -f "$data/install-receipt" ] && [ -x "$data/uninstall.sh" ]; then
-        if $purge; then exec "$data/uninstall.sh" --purge; fi
-        exec "$data/uninstall.sh"
+    bin="$prefix/bin/megawren"
+    if managed_install; then
+        # Older generated uninstallers recursively removed the entire data directory.
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        write_uninstaller "$tmp/uninstall.sh" "$bin" "$data"
+        if $purge; then "$tmp/uninstall.sh" --purge; else "$tmp/uninstall.sh"; fi
+        return
     fi
     say "No Megawren installed by this script under $prefix."
     if $purge; then
@@ -183,9 +196,20 @@ install() {
     platform=$(target)
     data="$prefix/share/megawren"
     bin="$prefix/bin/megawren"
+    if [ -L "$data" ] || { [ -e "$data" ] && [ ! -d "$data" ]; }; then
+        die "$data must be a directory owned by this installation."
+    fi
+    if [ -d "$data" ] && ! managed_install; then
+        [ -r "$data" ] && [ -x "$data" ] || die "Cannot verify the contents of $data."
+        for existing in "$data"/* "$data"/.[!.]* "$data"/..?*; do
+            if [ -e "$existing" ] || [ -L "$existing" ]; then
+                die "$data contains files from another installation. Choose a different --prefix."
+            fi
+        done
+    fi
     if [ -e "$bin" ] || [ -L "$bin" ]; then
         case $(readlink "$bin" 2>/dev/null || true) in
-            "$data"/*) ;;
+            "$data/current/bin/megawren") ;;
             *) die "$bin already exists and was not installed by this script. Remove it or pass --prefix." ;;
         esac
     fi
@@ -215,7 +239,9 @@ install() {
     installed=$("$tmp/$name/bin/megawren" --version)
 
     mkdir -p "$data" "$prefix/bin"
-    rm -rf "$data/current.new" "$data/current.old"
+    for staging in "$data/current.old" "$data/current.new"; do
+        if [ -e "$staging" ] || [ -L "$staging" ]; then die "Move $staging aside before upgrading."; fi
+    done
     mv "$tmp/$name" "$data/current.new"
     if [ -d "$data/current" ]; then mv "$data/current" "$data/current.old"; fi
     mv "$data/current.new" "$data/current"

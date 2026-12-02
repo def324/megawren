@@ -14,6 +14,13 @@ data="$HOME/.local/share/megawren"
 fail() { echo "test-install: $*" >&2; exit 1; }
 step() { echo "== $*"; }
 
+step "refuse a nonempty unmanaged installation directory"
+mkdir -p "$data"
+touch "$data/.keep"
+if sh "$root/install.sh" --archive "$archive" 2>/dev/null; then fail "claimed a foreign directory"; fi
+[ -f "$data/.keep" ] && [ ! -e "$data/install-receipt" ] || fail "modified a foreign directory"
+rm "$data/.keep"
+
 step "install"
 sh "$root/install.sh" --archive "$archive" || fail "install exited with $?"
 "$bin" --version
@@ -33,6 +40,15 @@ if [ -e "$bin" ] || [ -e "$data" ]; then fail "uninstall left files"; fi
 
 step "reinstall after uninstall"
 sh "$root/install.sh" --archive "$archive" >/dev/null || fail "reinstall exited with $?"
+
+step "uninstall leaves unrelated files in an upgraded installation"
+touch "$data/.keep"
+# Simulate the legacy entry point. The current installer must use its own cleanup.
+printf '#!/bin/sh\nexit 7\n' >"$data/uninstall.sh"
+sh "$root/install.sh" --uninstall || fail "uninstall failed"
+[ -f "$data/.keep" ] && [ ! -e "$data/current" ] && [ ! -e "$bin" ] || fail "incorrect uninstall contents"
+rm "$data/.keep"
+sh "$root/install.sh" --archive "$archive" >/dev/null || fail "reinstall failed"
 
 step "purge"
 touch "$HOME/.megawren/session.enc"
