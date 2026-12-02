@@ -200,7 +200,9 @@ install() {
         die "$data must be a directory owned by this installation."
     fi
     if [ -d "$data" ] && ! managed_install; then
-        [ -r "$data" ] && [ -x "$data" ] || die "Cannot verify the contents of $data."
+        if [ ! -r "$data" ] || [ ! -x "$data" ]; then
+            die "Cannot verify the contents of $data."
+        fi
         for existing in "$data"/* "$data"/.[!.]* "$data"/..?*; do
             if [ -e "$existing" ] || [ -L "$existing" ]; then
                 die "$data contains files from another installation. Choose a different --prefix."

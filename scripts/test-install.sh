@@ -18,7 +18,8 @@ step "refuse a nonempty unmanaged installation directory"
 mkdir -p "$data"
 touch "$data/.keep"
 if sh "$root/install.sh" --archive "$archive" 2>/dev/null; then fail "claimed a foreign directory"; fi
-[ -f "$data/.keep" ] && [ ! -e "$data/install-receipt" ] || fail "modified a foreign directory"
+[ -f "$data/.keep" ] || fail "removed a foreign file"
+[ ! -e "$data/install-receipt" ] || fail "claimed a foreign directory"
 rm "$data/.keep"
 
 step "install"
@@ -46,7 +47,9 @@ touch "$data/.keep"
 # Simulate the legacy entry point. The current installer must use its own cleanup.
 printf '#!/bin/sh\nexit 7\n' >"$data/uninstall.sh"
 sh "$root/install.sh" --uninstall || fail "uninstall failed"
-[ -f "$data/.keep" ] && [ ! -e "$data/current" ] && [ ! -e "$bin" ] || fail "incorrect uninstall contents"
+[ -f "$data/.keep" ] || fail "removed an unrelated file"
+[ ! -e "$data/current" ] || fail "left the installed program"
+[ ! -L "$bin" ] || fail "left the installed symlink"
 rm "$data/.keep"
 sh "$root/install.sh" --archive "$archive" >/dev/null || fail "reinstall failed"
 
