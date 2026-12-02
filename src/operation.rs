@@ -266,7 +266,15 @@ pub fn wait(
             }
             return Ok(event.code);
         }
-        if cancelling.is_none() && (interrupted || activity.elapsed() > idle_limit) {
+        let importing = matches!(stage, Stage::LoadingCloud | Stage::LoadingShared)
+            && event.total > 0
+            && event.bytes >= event.total
+            && event.retry == 0;
+        if importing {
+            activity = Instant::now();
+        }
+        if cancelling.is_none() && (interrupted || (!importing && activity.elapsed() > idle_limit))
+        {
             timed_out = !interrupted;
             cancelling = Some(Instant::now());
             status.show(&event, true, Instant::now());
@@ -481,6 +489,57 @@ mod tests {
         fn cancel(&mut self) -> Result<()> {
             self.requested = true;
             Ok(())
+        }
+    }
+    #[test]
+    fn completed_fetch_bytes_allow_local_import_but_network_waits_still_time_out() {
+        struct Fetch {
+            polls: usize,
+            catch_up: bool,
+            cancelled: bool,
+        }
+        impl Pending for Fetch {
+            fn poll(&mut self) -> Result<ffi::Event> {
+                self.polls += 1;
+                let bytes = if self.catch_up && self.polls >= 3 {
+                    0
+                } else {
+                    42
+                };
+                Ok(ffi::Event {
+                    done: self.cancelled || self.polls == 5,
+                    code: 0,
+                    bytes,
+                    total: bytes,
+                    retry: 0,
+                })
+            }
+            fn cancel(&mut self) -> Result<()> {
+                self.cancelled = true;
+                Ok(())
+            }
+        }
+        for (stage, catch_up, timeout) in [
+            (Stage::LoadingCloud, false, false),
+            (Stage::LoadingShared, false, false),
+            (Stage::LoadingCloud, true, true),
+            (Stage::Downloading, false, true),
+        ] {
+            let mut fetch = Fetch {
+                polls: 0,
+                catch_up,
+                cancelled: false,
+            };
+            let result = wait(
+                &mut fetch,
+                &AtomicBool::new(false),
+                None,
+                stage,
+                true,
+                Duration::from_millis(1),
+            );
+            assert_eq!(result.is_err(), timeout);
+            assert_eq!(fetch.cancelled, timeout);
         }
     }
     #[test]

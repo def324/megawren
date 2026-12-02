@@ -391,8 +391,11 @@ bool Client::needs_checkpoint() const { return impl->needsCheckpoint.load(); }
 Event Client::event() {
     std::lock_guard lock(impl->mutex);
     auto event = impl->state;
-    if (impl->waitForCurrent && event.done && !event.code && !impl->nodesCurrent.load())
+    if (impl->waitForCurrent && event.done && !event.code && !impl->nodesCurrent.load()) {
+        // The local import finished. Waiting for server updates is network work again.
         event.done = false;
+        event.bytes = event.total = 0;
+    }
     return event;
 }
 void Client::refresh_account() {
