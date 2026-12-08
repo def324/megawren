@@ -25,7 +25,7 @@ pub fn remote_path(path: &str) -> Result<()> {
     ensure!(path.starts_with('/'), "Remote paths must begin with /");
     path.split('/')
         .filter(|p| !p.is_empty())
-        .try_for_each(state::component)
+        .try_for_each(state::named)
 }
 
 fn is_root(path: &str) -> bool {

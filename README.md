@@ -96,7 +96,7 @@ Use ↑ and ↓ to move, Enter to open a folder, and ← to go back. Press **i**
 | Find something in a big folder | Press **/** and type part of the name. Case doesn't matter, `*` matches any text, and `?` matches one character, so `2026*.jpg` finds this year's photos. Enter keeps the filter while you work with the matches, and **Esc** clears it. The file pickers for uploads and downloads filter the same way. |
 | Select everything shown | **Ctrl+A** marks every item in the list, filtered or not, up to 128 at a time. Press it again to clear them. |
 | Preview a file | Press **p**. **Esc** closes the preview. To open one file directly, run `megawren preview /path/to/file`. |
-| Follow transfers | The status panel shows how long all your transfers have left. Press **t** to see each file and its progress. ↑ and ↓ show where each one is going. **x** cancels the selected transfer, or the whole batch if you started several files together. **Shift+X** cancels everything. Both ask first. |
+| Follow transfers | The status panel shows how long all your transfers have left. Press **t** to see each file and its progress, and anything a folder transfer had to skip, with the reason. ↑ and ↓ show where each one is going. **x** cancels the selected transfer, or the whole batch if you started several files together. **Shift+X** cancels everything. Both ask first. |
 | Delete | Press **Delete** to move the selection to the Rubbish Bin. Megawren asks first. |
 | Restore something you deleted | Press **2** to open the **Rubbish Bin**. Mark the item, press Enter, and choose **Restore to original folder**. Press **1** to return to **Cloud drive**. |
 
@@ -115,7 +115,7 @@ megawren put ./reports/*.csv /Reports
 
 With one path, `get` downloads here and `put` uploads to `/`. With two or more paths, the last one is the destination directory. It must already exist. Files and folders can travel together in one command.
 
-Downloads keep existing files unless you pass `--overwrite`. Uploads stop on a conflicting filename. If a batch fails, completed files stay in place and the command exits with an error. For a direct public file or folder link, run `megawren get`, paste the link at the hidden prompt, then choose a download directory. Press Enter to use the current directory. A link that selects an item inside a shared folder is unsupported.
+Downloads keep existing files unless you pass `--overwrite`. Uploads stop on a conflicting filename. If a batch fails, completed files stay in place and the command exits with an error. Inside a folder, an item that can't be transferred is skipped and the rest continues. That happens to links, special files, and names with control characters. Megawren lists each skipped item with the reason, and the command exits with an error. For a direct public file or folder link, run `megawren get`, paste the link at the hidden prompt, then choose a download directory. Press Enter to use the current directory. A link that selects an item inside a shared folder is unsupported.
 
 Organize files in MEGA the same way:
 

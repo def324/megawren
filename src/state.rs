@@ -171,31 +171,23 @@ impl State {
         Ok(())
     }
 }
+/// Checks a single file or folder name, local or in MEGA, before Megawren uses
+/// it as a path component on macOS or Linux. Characters that only Windows
+/// forbids, such as `:` and `?`, are fine on both systems and in MEGA.
 pub fn component(name: &str) -> Result<()> {
+    ensure!(!name.is_empty(), "the name is empty");
+    ensure!(!matches!(name, "." | ".."), "the name can’t be . or ..");
+    ensure!(name.len() <= 255, "the name is longer than 255 bytes");
+    ensure!(!name.contains('/'), "the name contains /");
     ensure!(
-        !name.is_empty() && name.len() <= 255 && !matches!(name, "." | ".."),
-        "Invalid filename"
-    );
-    ensure!(
-        !name
-            .chars()
-            .any(|c| c.is_control() || "/\\:<>\"|?*".contains(c)),
-        "Unsafe filename"
-    );
-    ensure!(!name.ends_with(['.', ' ']), "Ambiguous filename");
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    ensure!(
-        !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            && !(stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && stem.as_bytes()[3].is_ascii_digit()),
-        "Reserved filename"
+        !name.chars().any(char::is_control),
+        "the name contains a control character"
     );
     Ok(())
+}
+/// Like `component`, and the error says which name it means.
+pub fn named(name: &str) -> Result<()> {
+    component(name).map_err(|e| anyhow::anyhow!("“{}”: {e}", display(name)))
 }
 pub fn native(path: &Path) -> Result<&str> {
     path.to_str()
@@ -221,10 +213,30 @@ mod tests {
     }
     #[test]
     fn rejects_hostile_names() {
-        for n in ["..", "/a", "a\\b", "x:y", "CON.txt", "a\u{1b}", "foo."] {
+        for n in [
+            "",
+            ".",
+            "..",
+            "/a",
+            "a/b",
+            "a\u{1b}",
+            "a\nb",
+            &"x".repeat(256),
+        ] {
             assert!(component(n).is_err(), "{n}");
         }
-        assert!(component("photo.jpg").is_ok());
+        // Names that are valid on macOS, Linux and MEGA, though not on Windows.
+        for n in [
+            "photo.jpg",
+            "Dune: Messiah.epub",
+            "What? Why*.pdf",
+            "a\\b <c> \"d\" | e",
+            "con.txt",
+            "trailing dot.",
+            "trailing space ",
+        ] {
+            assert!(component(n).is_ok(), "{n}");
+        }
     }
     #[cfg(unix)]
     #[test]

@@ -236,7 +236,7 @@ impl Backend {
         let epoch = self.api().generation();
         let mut id = self.api().root()?;
         for part in path.split('/').filter(|s| !s.is_empty()) {
-            state::component(part)?;
+            state::named(part)?;
             id = self.child(id, part)?.id;
         }
         self.check_generation(epoch)?;

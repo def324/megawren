@@ -78,12 +78,15 @@ impl Boundary {
         );
         ensure!(
             kind.is_file() || kind.is_dir(),
-            "Choose a regular file or folder"
+            "links and special files can’t be uploaded"
         );
         let file: File = at::openat(parent, name, READ, Mode::empty())?.into();
         self.check(&file)?;
         let meta = file.metadata()?;
-        ensure!(meta.is_dir() || meta.is_file(), "Unsupported special file");
+        ensure!(
+            meta.is_dir() || meta.is_file(),
+            "links and special files can’t be uploaded"
+        );
         Ok(Source {
             name: name.into(),
             file,

@@ -416,6 +416,8 @@ fn export_filter_and_estimate_fixtures() {
         files: 112,
         folders: 4,
         error: None,
+        skipped: 0,
+        skips: Vec::new(),
     });
     state.jobs.push_back(JobView {
         id: 2,
@@ -439,6 +441,8 @@ fn export_filter_and_estimate_fixtures() {
         files: 0,
         folders: 0,
         error: None,
+        skipped: 0,
+        skips: Vec::new(),
     });
     export(&root.join("estimate.svg"), &ui, &state, 120, 30);
     export(&root.join("estimate-compact.svg"), &ui, &state, 70, 24);
@@ -474,6 +478,39 @@ fn export_filter_and_estimate_fixtures() {
         28,
     );
     ui.modal = None;
+    // A finished folder upload that left two items out.
+    let job = &mut state.jobs[0];
+    job.direction = Direction::Upload;
+    job.items = vec![TransferItem {
+        name: "ebooks".into(),
+        size: None,
+        folder: true,
+    }]
+    .into();
+    job.name = "ebooks".into();
+    job.file = "The Hobbit.epub".into();
+    job.state = JobState::Complete;
+    job.destination = "/Books".into();
+    (job.files, job.folders, job.skipped) = (212, 9, 2);
+    job.skips = vec![
+        crate::tui::model::Skip {
+            path: "ebooks/Old notes/readme\u{7}.txt".into(),
+            reason: "the name contains a control character".into(),
+        },
+        crate::tui::model::Skip {
+            path: "ebooks/Calibre Library".into(),
+            reason: "links and special files can’t be uploaded".into(),
+        },
+    ];
+    export(&root.join("skipped.svg"), &ui, &state, 120, 30);
+    ui.modal = Some(Modal::Transfers {
+        selected: state.preferred_transfer(),
+        cancellation: None,
+    });
+    export(&root.join("skipped-transfers.svg"), &ui, &state, 100, 28);
+    ui.modal = None;
+    state.jobs[0].skipped = 0;
+    state.jobs[0].skips.clear();
     let local = root.join("local-photos");
     std::fs::create_dir_all(&local).unwrap();
     for n in 0..40 {

@@ -180,6 +180,8 @@ fn transfer(id: u64, direction: Direction, file: &Entry, destination: &str) -> J
         files: 0,
         folders: 0,
         error: None,
+        skipped: 0,
+        skips: Vec::new(),
         destination: destination.into(),
     }
 }

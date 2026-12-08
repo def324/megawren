@@ -17,18 +17,8 @@ pub(super) struct Review {
 }
 
 fn valid_name(name: &str) -> Result<()> {
-    state::component(name)?;
-    ensure!(
-        !name.is_empty() && name.len() <= 255,
-        "Use a name of 1–255 bytes"
-    );
-    ensure!(
-        !name
-            .chars()
-            .any(|c| c.is_control() || "/\\:<>\"|?*".contains(c)),
-        "Name contains an unsupported character"
-    );
-    Ok(())
+    ensure!(!name.is_empty(), "Type a name");
+    state::named(name)
 }
 
 impl<R: Remote> Engine<'_, R> {

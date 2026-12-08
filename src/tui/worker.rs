@@ -255,12 +255,15 @@ fn hash_children(hash: &mut DefaultHasher, rows: &[Entry]) {
     }
 }
 
+// `folder` is the path, within the job, of the folder that holds an item or
+// whose contents are listed. Skipped items are reported with it.
 enum Work {
     Download {
         entry: Entry,
         destination: Arc<File>,
         overwrite: bool,
         depth: usize,
+        folder: Arc<str>,
     },
     DownloadChildren {
         id: u64,
@@ -268,18 +271,29 @@ enum Work {
         destination: Arc<File>,
         overwrite: bool,
         depth: usize,
+        folder: Arc<str>,
     },
     Upload {
         source: Source,
         parent: u64,
         depth: usize,
+        folder: Arc<str>,
     },
     UploadChildren {
         source: Source,
         entries: rustix::fs::Dir,
         parent: u64,
         depth: usize,
+        folder: Arc<str>,
     },
+}
+/// The path of `name` inside `folder`, as a person reads it.
+fn within(folder: &str, name: &str) -> Arc<str> {
+    if folder.is_empty() {
+        name.into()
+    } else {
+        format!("{folder}/{name}").into()
+    }
 }
 enum Active {
     Download {
@@ -295,6 +309,7 @@ enum Active {
         expected: String,
         source: Source,
         depth: usize,
+        folder: Arc<str>,
     },
 }
 enum Prepared {
@@ -465,6 +480,8 @@ impl Job {
                 files: 0,
                 folders: 0,
                 error: None,
+                skipped: 0,
+                skips: Vec::new(),
             },
             count: None,
             work,
@@ -476,6 +493,13 @@ impl Job {
             last_bytes: 0,
             rate: super::rate::Rate::new(now),
             last_published: now,
+        }
+    }
+    /// Leaves an item out of the transfer and remembers why.
+    fn skip(&mut self, path: Arc<str>, reason: String) {
+        self.view.skipped += 1;
+        if self.view.skips.len() < super::model::SKIP_LIST {
+            self.view.skips.push(super::model::Skip { path, reason });
         }
     }
     fn file(&mut self, name: String) {
@@ -631,7 +655,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                 destination,
                 overwrite,
             } => {
-                state::component(&entry.name)?;
+                state::named(&entry.name)?;
                 let directory = boundary.directory(&destination)?;
                 let size = self.download_size(std::slice::from_ref(&entry));
                 let mut job = Job::new(
@@ -645,6 +669,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                         destination: directory,
                         overwrite,
                         depth: 0,
+                        folder: "".into(),
                     }],
                 );
                 job.view.size = size;
@@ -663,7 +688,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                 let mut names = std::collections::HashSet::new();
                 let mut work = Vec::new();
                 for entry in &entries {
-                    state::component(&entry.name)?;
+                    state::named(&entry.name)?;
                     ensure!(
                         names.insert(entry.name.clone()),
                         "Selected items have conflicting names"
@@ -677,6 +702,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                         destination: directory.clone(),
                         overwrite,
                         depth: 0,
+                        folder: "".into(),
                     });
                 }
                 let size = self.download_size(&entries);
@@ -711,7 +737,12 @@ impl<'a, R: Remote> Engine<'a, R> {
                 let mut folders = Vec::new();
                 let mut known = 0i64;
                 for path in sources {
-                    let source = boundary.source(&path)?;
+                    let source = boundary.source(&path).map_err(|e| {
+                        anyhow::anyhow!(
+                            "Can’t upload {}: {e}",
+                            state::display(&path.to_string_lossy())
+                        )
+                    })?;
                     if source.meta.is_dir() {
                         folders.push(path.clone());
                     } else {
@@ -730,6 +761,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                         source,
                         parent,
                         depth: 0,
+                        folder: "".into(),
                     });
                 }
                 work.reverse();
@@ -919,6 +951,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                 destination,
                 overwrite,
                 depth,
+                folder: holder,
             } => {
                 ensure!(depth <= 256, "Folder nesting is too deep");
                 let current = self.remote.info(entry.id)?;
@@ -945,6 +978,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                         destination: folder,
                         overwrite,
                         depth: depth + 1,
+                        folder: within(&holder, &entry.name),
                     });
                 } else {
                     let scratch = self.remote.scratch()?;
@@ -965,6 +999,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                 destination,
                 overwrite,
                 depth,
+                folder,
             } => {
                 let generation = self.remote.generation();
                 if cursor.offset != 0 && cursor.generation != generation {
@@ -993,6 +1028,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                         destination,
                         overwrite,
                         depth,
+                        folder,
                     });
                     return Ok(());
                 }
@@ -1004,6 +1040,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                         destination,
                         overwrite,
                         depth,
+                        folder,
                     });
                     return Ok(());
                 }
@@ -1017,14 +1054,22 @@ impl<'a, R: Remote> Engine<'a, R> {
                         destination: destination.clone(),
                         overwrite,
                         depth,
+                        folder: folder.clone(),
                     });
                 }
                 for entry in rows.into_iter().rev() {
+                    // A name this system can't hold is skipped, and the rest
+                    // of the folder still downloads.
+                    if let Err(reason) = state::component(&entry.name) {
+                        job.skip(within(&folder, &entry.name), reason.to_string());
+                        continue;
+                    }
                     job.work.push(Work::Download {
                         entry,
                         destination: destination.clone(),
                         overwrite,
                         depth,
+                        folder: folder.clone(),
                     });
                 }
             }
@@ -1032,6 +1077,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                 source,
                 parent,
                 depth,
+                folder: holder,
             } => {
                 ensure!(depth <= 256, "Folder nesting is too deep");
                 let target = self.remote.upload_location(parent)?;
@@ -1058,6 +1104,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                             source,
                             parent: entry.id,
                             depth: depth + 1,
+                            folder: within(&holder, &name),
                         });
                     } else {
                         self.remote.mkdir(parent, &name)?;
@@ -1066,6 +1113,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                             source,
                             depth,
                             expected,
+                            folder: within(&holder, &name),
                         });
                     }
                 } else {
@@ -1088,24 +1136,42 @@ impl<'a, R: Remote> Engine<'a, R> {
                 mut entries,
                 parent,
                 depth,
+                folder,
             } => {
                 for next in entries.by_ref() {
                     let next = next?;
-                    let name = next.file_name().to_str()?;
-                    if name == "." || name == ".." {
+                    let raw = next.file_name();
+                    if matches!(raw.to_bytes(), b"." | b"..") {
                         continue;
                     }
-                    let child = job.boundary.child(&source.file, name)?;
+                    // An item that can't be uploaded is skipped, and the rest
+                    // of the folder still uploads.
+                    let Ok(name) = raw.to_str() else {
+                        job.skip(
+                            within(&folder, &raw.to_string_lossy()),
+                            "the name isn’t valid UTF-8 text".into(),
+                        );
+                        continue;
+                    };
+                    let child = match job.boundary.child(&source.file, name) {
+                        Ok(child) => child,
+                        Err(reason) => {
+                            job.skip(within(&folder, name), reason.to_string());
+                            continue;
+                        }
+                    };
                     job.work.push(Work::UploadChildren {
                         source,
                         entries,
                         parent,
                         depth,
+                        folder: folder.clone(),
                     });
                     job.work.push(Work::Upload {
                         source: child,
                         parent,
                         depth,
+                        folder,
                     });
                     break;
                 }
@@ -1261,6 +1327,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                     source,
                     depth,
                     expected,
+                    folder,
                 } => {
                     job.view.folders += 1;
                     let parent = self.remote.result_node()?;
@@ -1275,6 +1342,7 @@ impl<'a, R: Remote> Engine<'a, R> {
                         source,
                         parent,
                         depth: depth + 1,
+                        folder,
                     });
                 }
             }
@@ -1470,7 +1538,28 @@ pub(super) fn cli(remote: &mut Backend, command: Command) -> Result<()> {
             Instant::now(),
         );
         match job.state {
-            JobState::Complete => return Ok(()),
+            JobState::Complete if job.skipped == 0 => return Ok(()),
+            JobState::Complete => {
+                for skip in &job.skips {
+                    crate::feedback::note(format!(
+                        "Skipped {}: {}",
+                        safe(&skip.path),
+                        safe(&skip.reason)
+                    ));
+                }
+                if job.skipped > job.skips.len() {
+                    crate::feedback::note(format!(
+                        "Skipped {} more",
+                        job.skipped - job.skips.len()
+                    ));
+                }
+                bail!(
+                    "{} · {}. {}",
+                    job.completed(),
+                    job.skipped_label(),
+                    job.skip_advice()
+                );
+            }
             JobState::Failed => bail!(
                 "{} · {} · {}",
                 safe(&job.file),
@@ -1549,6 +1638,8 @@ mod tests {
         unreadable_folder: Option<u64>,
         tree: Option<std::collections::BTreeMap<u64, Vec<Entry>>>,
         connection_code: i32,
+        /// Uploads into `/`, where a new folder becomes `/folder` (id 3).
+        folder_upload: bool,
     }
     fn entry(id: u64) -> Entry {
         Entry {
@@ -1620,6 +1711,9 @@ mod tests {
             Ok(())
         }
         fn upload_location(&mut self, id: u64) -> Result<String> {
+            if self.folder_upload {
+                return Ok(if id == 3 { "/folder" } else { "/" }.into());
+            }
             let m = self.metadata(id)?;
             ensure!(
                 !m.restricted && !m.in_rubbish,
@@ -1995,6 +2089,7 @@ mod tests {
                         destination: dir,
                         overwrite: false,
                         depth: 1,
+                        folder: "Docs".into(),
                     },
                 )
                 .unwrap();
@@ -2218,6 +2313,84 @@ mod tests {
     }
 
     #[test]
+    fn folder_uploads_skip_and_report_items_that_cannot_be_uploaded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("Dune: Messiah?.epub"), b"payload").unwrap();
+        fs::write(folder.join("bad\u{7}name.epub"), b"payload").unwrap();
+        std::os::unix::fs::symlink("Dune: Messiah?.epub", folder.join("link.epub")).unwrap();
+        let shared = shared();
+        let mut remote = Fake {
+            auto_upload: true,
+            folder_upload: true,
+            ..Fake::default()
+        };
+        let mut engine = Engine::new(&mut remote, shared.clone());
+        engine.command(Command::Upload {
+            sources: vec![folder.canonicalize().unwrap()],
+            parent: 1,
+            destination: "/".into(),
+        });
+        for _ in 0..10 {
+            tick_with_disk(&mut engine);
+        }
+        assert_eq!(engine.remote.uploads, ["Dune: Messiah?.epub"]);
+        let job = snapshot(&shared).jobs[0].clone();
+        assert_eq!(job.state, JobState::Complete, "{:?}", job.error);
+        assert_eq!((job.files, job.skipped), (1, 2));
+        let mut skips: Vec<_> = job
+            .skips
+            .iter()
+            .map(|s| (s.path.to_string(), s.reason.clone()))
+            .collect();
+        skips.sort();
+        assert_eq!(
+            skips,
+            [
+                (
+                    "folder/bad\u{7}name.epub".into(),
+                    "the name contains a control character".into()
+                ),
+                (
+                    "folder/link.epub".into(),
+                    "links and special files can’t be uploaded".into()
+                ),
+            ]
+        );
+    }
+    #[test]
+    fn folder_downloads_skip_and_report_names_this_system_cannot_hold() {
+        let tmp = tempfile::tempdir().unwrap();
+        let destination = tmp.path().canonicalize().unwrap();
+        let mut bad = entry(5);
+        bad.name = "bad\nname.txt".into();
+        let shared = shared();
+        let mut remote = Fake {
+            tree: Some([(3, vec![entry(4), bad])].into()),
+            ..Fake::default()
+        };
+        let mut engine = Engine::new(&mut remote, shared.clone());
+        engine.command(Command::Download {
+            entry: entry(3),
+            destination: destination.clone(),
+            overwrite: false,
+        });
+        for _ in 0..10 {
+            engine.remote.complete = true;
+            tick_with_disk(&mut engine);
+        }
+        assert_eq!(
+            fs::read(destination.join("folder/test.txt")).unwrap(),
+            b"payload"
+        );
+        assert_eq!(fs::read_dir(destination.join("folder")).unwrap().count(), 1);
+        let job = snapshot(&shared).jobs[0].clone();
+        assert_eq!(job.state, JobState::Complete, "{:?}", job.error);
+        assert_eq!(job.skipped, 1);
+        assert_eq!(&*job.skips[0].path, "folder/bad\nname.txt");
+    }
+    #[test]
     fn queue_capacity_is_enforced_without_dropping_existing_jobs() {
         let shared = shared();
         let mut remote = Fake::default();
@@ -2419,13 +2592,19 @@ mod tests {
             );
         }
         engine.remote.collision = false;
-        for name in ["", "..", "bad/name", "escape\x1b", "bad\nname", "trail."] {
+        for name in ["", "..", "bad/name", "escape\x1b", "bad\nname"] {
             engine.command(Command::Change(Change::NewFolder {
                 parent: 1,
                 name: name.into(),
             }));
         }
         assert!(engine.remote.changes.is_empty());
+        // Names only Windows forbids are fine on macOS, Linux and MEGA.
+        engine.command(Command::Change(Change::NewFolder {
+            parent: 1,
+            name: "Dune: Messiah?".into(),
+        }));
+        assert_eq!(engine.remote.changes.len(), 1);
     }
     #[test]
     fn file_actions_and_transfer_jobs_cannot_overlap_or_wait_in_a_mutation_queue() {

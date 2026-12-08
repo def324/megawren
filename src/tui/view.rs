@@ -653,22 +653,35 @@ fn status(frame: &mut Frame<'_>, state: &Snapshot, area: Rect) {
             JobState::Failed => "!",
             _ => "–",
         };
+        // A transfer that left items out finishes in amber, not green.
+        let color = if job.skipped > 0 && job.state == JobState::Complete {
+            WARNING
+        } else {
+            job_color(job.state)
+        };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!("{icon} "),
-                    Style::default().fg(job_color(job.state)),
-                ),
+                Span::styled(format!("{icon} "), Style::default().fg(color)),
                 Span::raw(safe(&job.name)),
             ])),
             Rect::new(inner.x, y, inner.width, 1),
         );
         y += 1;
-        if let Some(error) = &job.error
-            && y < inner.bottom()
-        {
+        let notes = job
+            .error
+            .as_deref()
+            .map(|error| (safe(error), ERROR))
+            .into_iter()
+            .chain(
+                (job.skipped > 0)
+                    .then(|| (format!("{} · t details", job.skipped_label()), WARNING)),
+            );
+        for (note, color) in notes {
+            if y >= inner.bottom() {
+                break;
+            }
             frame.render_widget(
-                Paragraph::new(safe(error)).style(Style::default().fg(ERROR)),
+                Paragraph::new(note).style(Style::default().fg(color)),
                 Rect::new(inner.x, y, inner.width, 1),
             );
             y += 1;
@@ -838,9 +851,49 @@ fn modal_view(frame: &mut Frame<'_>, modal: &Modal, state: &Snapshot, ui: &Ui) {
         }
     }
 }
+/// How many items were left out of one item of a transfer, such as a folder.
+fn item_skips(job: &JobView, item: &TransferItem) -> usize {
+    if job.items.len() == 1 {
+        return job.skipped;
+    }
+    job.skips
+        .iter()
+        .filter(|skip| skip.path.split('/').next() == Some(item.name.as_str()))
+        .count()
+}
+/// The transfers window shows this many skipped items by name.
+const SKIPS_SHOWN: usize = 8;
+/// Which items a transfer left out, why, and what to do about it.
+fn skipped_lines(job: &JobView) -> Vec<Line<'static>> {
+    if job.skipped == 0 {
+        return Vec::new();
+    }
+    let mut lines = vec![Line::styled(
+        format!("{}:", job.skipped_label()),
+        Style::default().fg(WARNING),
+    )];
+    for skip in job.skips.iter().take(SKIPS_SHOWN) {
+        lines.push(Line::from(vec![
+            Span::raw(format!("  {}", safe(&skip.path))),
+            Span::styled(format!(" · {}", safe(&skip.reason)), secondary()),
+        ]));
+    }
+    let more = job.skipped - job.skips.len().min(SKIPS_SHOWN);
+    if more > 0 {
+        lines.push(Line::styled(format!("  and {more} more"), secondary()));
+    }
+    lines.push(Line::styled(job.skip_advice(), secondary()));
+    lines
+}
 fn transfers(frame: &mut Frame<'_>, state: &Snapshot, focus: Option<TransferFocus>) {
     let count: usize = state.jobs.iter().map(|j| j.items.len()).sum();
-    let area = centered(frame.area(), 88, (count as u16 + 10).clamp(6, 28));
+    let skips = state
+        .jobs
+        .iter()
+        .map(|j| skipped_lines(j).len())
+        .max()
+        .unwrap_or(0);
+    let area = centered(frame.area(), 88, ((count + skips) as u16 + 10).clamp(6, 28));
     frame.render_widget(Clear, area);
     let title = match time_left(state) {
         Some(left) => format!(" Transfers{left} "),
@@ -925,6 +978,7 @@ fn transfers(frame: &mut Frame<'_>, state: &Snapshot, focus: Option<TransferFocu
         if let Some(error) = &job.error {
             info.push(Line::styled(safe(error), Style::default().fg(ERROR)));
         }
+        info.extend(skipped_lines(job));
         if job.state.cancellable() {
             keys.push(if job.items.len() > 1 {
                 "x Cancel batch"
@@ -968,7 +1022,13 @@ fn transfers(frame: &mut Frame<'_>, state: &Snapshot, focus: Option<TransferFocu
         .take(capacity)
         .map(|(row, job, item)| {
             let active = job.current_item == Some(row.item);
-            let (label, color) = if job.state == JobState::Complete
+            let skipped = item_skips(job, item);
+            let (label, color) = if skipped > 0
+                && (job.state == JobState::Complete
+                    || job.current_item.is_some_and(|i| row.item < i))
+            {
+                (format!("{skipped} skipped"), WARNING)
+            } else if job.state == JobState::Complete
                 || job.current_item.is_some_and(|i| row.item < i)
             {
                 ("Complete".into(), SUCCESS)
@@ -2035,6 +2095,8 @@ mod tests {
             files: 0,
             folders: 0,
             error: None,
+            skipped: 0,
+            skips: Vec::new(),
         });
         terminal.draw(|f| draw(f, &ui, &state)).unwrap();
         let text = terminal

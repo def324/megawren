@@ -87,7 +87,7 @@ fn redirected_commands_explain_setup_and_validate_inputs_before_unlocking() {
     assert!(run(&["ls", "relative"]).contains("Remote paths must begin with /"));
     assert!(run(&["mkdir", "relative"]).contains("Remote paths must begin with /"));
     assert!(run(&["mv", "/a", "b"]).contains("Remote paths must begin with /"));
-    assert!(run(&["rm", "/a/../b"]).contains("Invalid filename"));
+    assert!(run(&["rm", "/a/../b"]).contains("can’t be . or .."));
     assert!(run(&["rm", "-r", "/"]).contains("cannot be moved to the Rubbish Bin"));
     assert!(run(&["cp", "/", "/Backup"]).contains("below /"));
     for args in [

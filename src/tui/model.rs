@@ -123,8 +123,36 @@ pub struct JobView {
     pub files: usize,
     pub folders: usize,
     pub error: Option<String>,
+    /// Items left out of a folder transfer, and why. The list holds the first
+    /// `SKIP_LIST`; `skipped` counts them all.
+    pub skipped: usize,
+    pub skips: Vec<Skip>,
+}
+/// How many skipped items a job remembers by name.
+pub const SKIP_LIST: usize = 50;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skip {
+    /// Where the item is, within the transfer, such as `ebooks/notes.txt`.
+    pub path: Arc<str>,
+    pub reason: String,
 }
 impl JobView {
+    /// What a person can do about the skipped items.
+    pub fn skip_advice(&self) -> &'static str {
+        match self.direction {
+            Direction::Upload => {
+                "To include them, fix them on this computer and upload them again."
+            }
+            Direction::Download => "To include them, rename them in MEGA and download them again.",
+        }
+    }
+    pub fn skipped_label(&self) -> String {
+        format!(
+            "{} {} skipped",
+            self.skipped,
+            if self.skipped == 1 { "item" } else { "items" }
+        )
+    }
     /// Bytes still to transfer in this job, once its total is known.
     pub fn left(&self) -> Option<i64> {
         self.size.map(|size| (size - self.done).max(0))
@@ -512,6 +540,8 @@ mod tests {
             files: 0,
             folders: 0,
             error: None,
+            skipped: 0,
+            skips: Vec::new(),
         }
     }
     #[test]

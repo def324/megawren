@@ -295,3 +295,101 @@ fn live_saved_startup() -> Result<()> {
     })();
     result.and(logout)
 }
+
+#[test]
+#[ignore = "uploads and downloads a folder with names Windows forbids and items that are skipped"]
+fn live_folder_names_and_skips() -> Result<()> {
+    let email = Zeroizing::new(std::env::var("MEGAWREN_TEST_USER")?);
+    let password = Zeroizing::new(std::env::var("MEGAWREN_TEST_PASSWORD")?);
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let state = state::State::at(base.join("state"))?;
+    let mut remote = Backend::new(&state, Arc::new(AtomicBool::new(false)))?;
+    remote.login(&email, &password)?;
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("Entropy unavailable"))?;
+    let name = format!("megawren-names-{:032x}", u128::from_be_bytes(random));
+    let mut fixture = None;
+    let result = (|| -> Result<()> {
+        remote.load_drive()?;
+        let root = remote.api().root()?;
+        remote.api().mkdir(root, &name)?;
+        remote.wait()?;
+        let folder = remote.api().result_node()?;
+        fixture = Some(folder);
+        let local = base.join("ebooks");
+        fs::create_dir(&local)?;
+        fs::write(local.join("Dune: Messiah? <2>.epub"), b"payload")?;
+        fs::write(local.join("bad\u{7}name.epub"), b"payload")?;
+        std::os::unix::fs::symlink("Dune: Messiah? <2>.epub", local.join("link.epub"))?;
+        let run = |remote: &mut Backend, command: Command| -> Result<JobView> {
+            let shared = Arc::new(Mutex::new(Snapshot::default()));
+            let mut engine = Engine::new(remote, shared.clone());
+            engine.enqueue(command)?;
+            let start = Instant::now();
+            loop {
+                engine.tick();
+                let job = snapshot(&shared).jobs[0].clone();
+                if job.state.terminal() {
+                    return Ok(job);
+                }
+                ensure!(
+                    start.elapsed() < Duration::from_secs(300),
+                    "Transfer timed out"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let up = run(
+            &mut remote,
+            Command::Upload {
+                parent: folder,
+                destination: name.clone(),
+                sources: vec![local],
+            },
+        )?;
+        ensure!(
+            up.state == JobState::Complete && up.files == 1 && up.skipped == 2,
+            "Upload: {:?} files={} skipped={} {:?}",
+            up.state,
+            up.files,
+            up.skipped,
+            up.error
+        );
+        let cloud = remote
+            .find(folder, "ebooks")?
+            .context("Uploaded folder missing")?;
+        let dest = base.join("download");
+        fs::create_dir(&dest)?;
+        let down = run(
+            &mut remote,
+            Command::Download {
+                entry: cloud.into(),
+                destination: dest.clone(),
+                overwrite: false,
+            },
+        )?;
+        ensure!(
+            down.state == JobState::Complete && down.files == 1 && down.skipped == 0,
+            "Download: {:?} {:?}",
+            down.state,
+            down.error
+        );
+        ensure!(fs::read(dest.join("ebooks/Dune: Messiah? <2>.epub"))? == b"payload");
+        Ok(())
+    })();
+    let cleanup = (|| -> Result<()> {
+        if let Some(id) = fixture {
+            ensure!(remote.api().info(id)?.name == name, "Fixture changed");
+            let epoch = remote.api().generation();
+            remote.api().change(4, id, 0, "", epoch)?;
+            remote.wait()?;
+        }
+        Ok(())
+    })();
+    let logout = remote.revoke_on_exit();
+    result?;
+    cleanup?;
+    logout?;
+    remote.finish()
+}
