@@ -16,7 +16,7 @@ Megawren is a MEGA terminal client for MEGA on macOS 15 or later and Linux. It u
 - Preview text files and images on request.
 - Use `ls`, `get`, `put`, `mkdir`, `mv`, `cp`, and `rm` in scripts. `ls --json` gives a machine-readable listing.
 
-<picture><img src="docs/media/megawren.gif" alt="Signing in with a six-digit authenticator code, uploading Coast walk.mp4 with progress in the sidebar, and downloading the video to the local Downloads folder."></picture>
+<picture><img src="docs/media/megawren.gif" alt="Signing in with a six-digit authenticator code, uploading Coast walk.mp4 with the time left in the sidebar, filtering the Photos folder with 2026*.jpg, and downloading the 18 matches as one batch."></picture>
 
 ## Install
 

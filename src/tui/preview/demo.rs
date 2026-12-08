@@ -279,7 +279,7 @@ fn record() -> Result<()> {
     let mut show = |ui: &mut Ui, state: &Snapshot, ms, caption: &'static str| {
         browser(&mut cast, ui, state, &local, ms, caption)
     };
-    use KeyCode::{Char, Down};
+    use KeyCode::Char;
     show(
         &mut ui,
         &state,
@@ -307,20 +307,120 @@ fn record() -> Result<()> {
     ui.notice = None;
     const FRAME_MS: u32 = 400;
     const UPLOAD_MS: u32 = 8000;
-    const DOWNLOAD_MS: u32 = 2800;
+    let busy = "Keep browsing. The status panel shows the time left.";
     for elapsed in (0..UPLOAD_MS).step_by(FRAME_MS as usize) {
         advance(&mut state.jobs[0], elapsed, UPLOAD_MS);
-        show(
-            &mut ui,
-            &state,
-            FRAME_MS,
-            "You can keep browsing while the video uploads.",
-        )?;
+        show(&mut ui, &state, FRAME_MS, busy)?;
     }
     advance(&mut state.jobs[0], UPLOAD_MS, UPLOAD_MS);
     state.storage.as_mut().unwrap().used += clip.size;
     let mut entries = ui.page.as_ref().clone();
     entries.insert(1, clip.clone());
+    respond(&mut ui, &mut state, entries);
+    show(&mut ui, &state, 1600, busy)?;
+
+    // A large folder of photos, narrowed with a wildcard filter.
+    let photos = photo_folder();
+    press(&mut ui, &state, KeyCode::Enter);
+    drain(&commands);
+    respond(&mut ui, &mut state, photos.clone());
+    let filter = "Press / and type to filter. * matches any text.";
+    show(&mut ui, &state, 2200, filter)?;
+    press(&mut ui, &state, Char('/'));
+    show(&mut ui, &state, 500, filter)?;
+    const PATTERN: &str = "2026*.jpg";
+    for c in PATTERN.chars() {
+        press(&mut ui, &state, Char(c));
+        show(&mut ui, &state, 160, filter)?;
+    }
+    ui.filter_due = Some(Instant::now());
+    ui.tick(&send);
+    drain(&commands);
+    let matches: Vec<Entry> = photos
+        .iter()
+        .filter(|e| filter::matches(PATTERN, &e.name))
+        .cloned()
+        .collect();
+    respond(&mut ui, &mut state, matches.clone());
+    show(&mut ui, &state, 2600, filter)?;
+    press(&mut ui, &state, KeyCode::Enter);
+    let mark = "Ctrl+A marks every match. Press d to download them.";
+    show(&mut ui, &state, 1200, mark)?;
+    ui.key(
+        KeyEvent::new(Char('a'), KeyModifiers::CONTROL),
+        &state,
+        &send,
+        &AtomicBool::new(false),
+    );
+    show(&mut ui, &state, 2600, mark)?;
+    press(&mut ui, &state, Char('d'));
+    press(&mut ui, &state, KeyCode::Tab);
+    show(
+        &mut ui,
+        &state,
+        3200,
+        "Pick the folder for the copies, then press d again.",
+    )?;
+    press(&mut ui, &state, Char('d'));
+    let Command::DownloadMany {
+        entries,
+        destination,
+        overwrite: false,
+    } = commands.try_recv()?
+    else {
+        panic!("Expected a batch download")
+    };
+    assert_eq!(entries.len(), matches.len());
+    assert_eq!(destination, local.join("Downloads"));
+    state.jobs.push_back(batch(2, &entries, "/demo/Downloads"));
+    ui.notice = None;
+    let downloading = "All 18 photos download as one batch.";
+    const BATCH_MS: u32 = 6000;
+    for elapsed in (0..BATCH_MS).step_by(FRAME_MS as usize) {
+        advance_batch(&mut state.jobs[1], elapsed, BATCH_MS);
+        show(&mut ui, &state, FRAME_MS, downloading)?;
+    }
+    advance_batch(&mut state.jobs[1], BATCH_MS, BATCH_MS);
+    show(&mut ui, &state, 4000, downloading)
+}
+
+/// A folder with two years of photos and videos.
+fn photo_folder() -> Vec<Entry> {
+    let mut photos = Vec::new();
+    let mut id = 100;
+    for (year, months) in [(2025, 5..=12), (2026, 1..=6)] {
+        for month in months {
+            for (n, ext) in [
+                (3, "jpg"),
+                (8, "jpg"),
+                (12, "heic"),
+                (19, "jpg"),
+                (24, "mov"),
+            ] {
+                id += 1;
+                let size = if ext == "mov" {
+                    180 * MIB
+                } else {
+                    (3 + id % 5) * MIB
+                };
+                photos.push(entry(
+                    id as u64,
+                    &format!("{year}-{month:02}-{n:02} Harbor {id:03}.{ext}"),
+                    size,
+                    if year == 2026 {
+                        200 - i64::from(month) * 30
+                    } else {
+                        400
+                    },
+                ));
+            }
+        }
+    }
+    photos
+}
+
+/// Shows `entries` as the answer to the browser's latest listing.
+fn respond(ui: &mut Ui, state: &mut Snapshot, entries: Vec<Entry>) {
     state.page = Some(Page {
         parent: ui.parent(),
         request: ui.request,
@@ -330,41 +430,47 @@ fn record() -> Result<()> {
         entries: Arc::new(entries),
     });
     state.revision += 1;
-    ui.apply(&state);
-    press(&mut ui, &state, Down);
-    show(
-        &mut ui,
-        &state,
-        4000,
-        "The video is on MEGA now. Press d to download a copy.",
-    )?;
-    press(&mut ui, &state, Char('d'));
-    press(&mut ui, &state, KeyCode::Tab);
-    show(
-        &mut ui,
-        &state,
-        4500,
-        "Pick the folder where you want the copy, then press d again.",
-    )?;
-    press(&mut ui, &state, Char('d'));
-    let Command::Download {
-        entry,
-        destination,
-        overwrite: false,
-    } = commands.try_recv()?
-    else {
-        panic!("Expected download")
-    };
-    assert_eq!((entry.id, destination), (clip.id, local.join("Downloads")));
-    state
-        .jobs
-        .push_back(transfer(2, Direction::Download, &clip, "/demo/Downloads"));
-    ui.notice = None;
-    let downloaded = "You’ll find Coast walk.mp4 in Downloads.";
-    for elapsed in (0..DOWNLOAD_MS).step_by(FRAME_MS as usize) {
-        advance(&mut state.jobs[1], elapsed, DOWNLOAD_MS);
-        show(&mut ui, &state, FRAME_MS, downloaded)?;
+    ui.apply(state);
+}
+
+fn drain(commands: &std::sync::mpsc::Receiver<Command>) {
+    while commands.try_recv().is_ok() {}
+}
+
+fn batch(id: u64, entries: &[Entry], destination: &str) -> JobView {
+    let mut job = transfer(id, Direction::Download, &entries[0], destination);
+    job.items = entries
+        .iter()
+        .map(TransferItem::from)
+        .collect::<Vec<_>>()
+        .into();
+    job.name = format!("{} (+{})", entries[0].name, entries.len() - 1);
+    job.size = Some(entries.iter().map(|e| e.size).sum());
+    job
+}
+
+fn advance_batch(job: &mut JobView, elapsed_ms: u32, duration_ms: u32) {
+    let size = job.size.unwrap();
+    job.done = size * i64::from(elapsed_ms) / i64::from(duration_ms);
+    let mut before = 0;
+    for (index, item) in job.items.iter().enumerate() {
+        let item_size = item.size.unwrap();
+        if job.done < before + item_size || index + 1 == job.items.len() {
+            job.current_item = Some(index);
+            job.file = item.name.clone();
+            job.total = item_size;
+            job.bytes = (job.done - before).min(item_size);
+            job.files = index;
+            break;
+        }
+        before += item_size;
     }
-    advance(&mut state.jobs[1], DOWNLOAD_MS, DOWNLOAD_MS);
-    show(&mut ui, &state, 4000, downloaded)
+    if elapsed_ms == duration_ms {
+        job.state = JobState::Complete;
+        job.files = job.items.len();
+        job.speed = 0.;
+    } else {
+        job.state = JobState::Transferring;
+        job.speed = size as f64 * 1000. / f64::from(duration_ms);
+    }
 }
