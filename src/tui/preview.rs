@@ -418,6 +418,7 @@ fn export_filter_and_estimate_fixtures() {
         error: None,
         skipped: 0,
         skips: Vec::new(),
+        present: 0,
     });
     state.jobs.push_back(JobView {
         id: 2,
@@ -443,6 +444,7 @@ fn export_filter_and_estimate_fixtures() {
         error: None,
         skipped: 0,
         skips: Vec::new(),
+        present: 0,
     });
     export(&root.join("estimate.svg"), &ui, &state, 120, 30);
     export(&root.join("estimate-compact.svg"), &ui, &state, 70, 24);

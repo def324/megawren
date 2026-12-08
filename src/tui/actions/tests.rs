@@ -606,6 +606,7 @@ fn transfer_menu_cancels_its_selected_job_without_exiting_or_cancelling_another(
             error: None,
             skipped: 0,
             skips: Vec::new(),
+            present: 0,
         });
     }
     ui.key(key(KeyCode::Char('t')), &state, &send, &cancel);

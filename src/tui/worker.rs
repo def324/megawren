@@ -482,6 +482,7 @@ impl Job {
                 error: None,
                 skipped: 0,
                 skips: Vec::new(),
+                present: 0,
             },
             count: None,
             work,
@@ -494,6 +495,16 @@ impl Job {
             rate: super::rate::Rate::new(now),
             last_published: now,
         }
+    }
+    /// Counts a file that is already at the destination as done.
+    fn already(&mut self, bytes: i64) {
+        self.view.present += 1;
+        self.account(bytes);
+    }
+    /// Adds bytes that need no transfer to the job's progress.
+    fn account(&mut self, bytes: i64) {
+        self.completed_bytes = self.completed_bytes.saturating_add(bytes.max(0));
+        self.view.done = self.completed_bytes;
     }
     /// Leaves an item out of the transfer and remembers why.
     fn skip(&mut self, path: Arc<str>, reason: String) {
@@ -957,12 +968,37 @@ impl<'a, R: Remote> Engine<'a, R> {
                 let current = self.remote.info(entry.id)?;
                 check_download_source(&entry, &current)?;
                 job.file(entry.name.clone());
-                if let Some(identity) = transfer::existing(&destination, &entry.name)? {
+                if let Some(local) = transfer::existing(&destination, &entry.name)? {
                     ensure!(
-                        !job.published.contains(&identity),
+                        !job.published.contains(&local.identity),
                         "Two cloud items map to the same local name"
                     );
-                    ensure!(entry.folder || overwrite, "File already exists");
+                    // Like rsync and rclone, a file with the same size and
+                    // modified time is already here, so running a download
+                    // again finishes what an earlier one left undone.
+                    let reason = if entry.folder {
+                        (!local.directory)
+                            .then_some("a file with this name is already on this computer")
+                    } else if local.file
+                        && local.size == entry.size
+                        && local.modified == entry.modified
+                    {
+                        job.already(entry.size);
+                        return Ok(());
+                    } else if local.directory {
+                        Some("a folder with this name is already on this computer")
+                    } else {
+                        (!overwrite || !local.file).then_some(
+                            "a different file with this name is already on this computer",
+                        )
+                    };
+                    if let Some(reason) = reason {
+                        if !entry.folder {
+                            job.account(entry.size);
+                        }
+                        job.skip(within(&holder, &entry.name), reason.into());
+                        return Ok(());
+                    }
                 }
                 if entry.folder {
                     let (folder, created) = job.boundary.folder(&destination, &entry.name)?;
@@ -1093,8 +1129,12 @@ impl<'a, R: Remote> Engine<'a, R> {
                 job.file(name.clone());
                 let existing = self.remote.find(parent, &name)?;
                 if source.meta.is_dir() {
-                    if let Some(entry) = existing {
-                        ensure!(entry.folder, "Destination conflicts with a file");
+                    if existing.as_ref().is_some_and(|entry| !entry.folder) {
+                        job.skip(
+                            within(&holder, &name),
+                            "a file with this name is already in MEGA".into(),
+                        );
+                    } else if let Some(entry) = existing {
                         let child = self.remote.upload_location(entry.id)?;
                         let expected = format!("{}/{}", target.trim_end_matches('/'), name);
                         ensure!(child == expected, "Choose a private destination");
@@ -1116,8 +1156,28 @@ impl<'a, R: Remote> Engine<'a, R> {
                             folder: within(&holder, &name),
                         });
                     }
+                } else if let Some(entry) = existing {
+                    // Like rsync and rclone, a file with the same size and
+                    // modified time is already in MEGA, so uploading a folder
+                    // again finishes what an earlier upload left undone.
+                    use std::os::unix::fs::MetadataExt;
+                    let size = i64::try_from(source.meta.len())?;
+                    if !entry.folder && entry.size == size && entry.modified == source.meta.mtime()
+                    {
+                        job.already(size);
+                    } else {
+                        job.account(size);
+                        job.skip(
+                            within(&holder, &name),
+                            if entry.folder {
+                                "a folder with this name is already in MEGA"
+                            } else {
+                                "a different file with this name is already in MEGA"
+                            }
+                            .into(),
+                        );
+                    }
                 } else {
-                    ensure!(existing.is_none(), "Remote file already exists");
                     let scratch = self.remote.scratch()?;
                     job.view.state = JobState::Preparing;
                     job.local = Some(LocalTask::start(move |cancel| {
@@ -1557,7 +1617,12 @@ pub(super) fn cli(remote: &mut Backend, command: Command) -> Result<()> {
                     "{} · {}. {}",
                     job.completed(),
                     job.skipped_label(),
-                    job.skip_advice()
+                    match job.direction {
+                        Direction::Upload =>
+                            "Fix or rename them, then run the command again. Files already in MEGA won’t upload twice.",
+                        Direction::Download =>
+                            "Rename them, or pass --overwrite to replace files, then run the command again. Files already here won’t download twice.",
+                    }
                 );
             }
             JobState::Failed => bail!(
@@ -2389,6 +2454,94 @@ mod tests {
         assert_eq!(job.state, JobState::Complete, "{:?}", job.error);
         assert_eq!(job.skipped, 1);
         assert_eq!(&*job.skips[0].path, "folder/bad\nname.txt");
+    }
+    #[test]
+    fn uploads_count_unchanged_files_in_mega_as_done_and_skip_different_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let same = tmp.path().join("same").join("test.txt");
+        let changed = tmp.path().join("changed").join("test.txt");
+        for (path, data) in [(&same, &b"payload"[..]), (&changed, &b"edited payload"[..])] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, data).unwrap();
+            // The fake cloud copy has size 7 and modified time 0.
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
+        }
+        for (path, present, skipped) in [(same, 1, 0), (changed, 0, 1)] {
+            let shared = shared();
+            let mut remote = Fake {
+                collision: true,
+                auto_upload: true,
+                ..Fake::default()
+            };
+            let mut engine = Engine::new(&mut remote, shared.clone());
+            engine.command(Command::Upload {
+                sources: vec![path.canonicalize().unwrap()],
+                parent: 1,
+                destination: "/".into(),
+            });
+            for _ in 0..5 {
+                tick_with_disk(&mut engine);
+            }
+            assert!(engine.remote.uploads.is_empty());
+            let job = snapshot(&shared).jobs[0].clone();
+            assert_eq!(job.state, JobState::Complete, "{:?}", job.error);
+            assert_eq!((job.files, job.present, job.skipped), (0, present, skipped));
+            assert_eq!(job.done, job.size.unwrap());
+            if skipped == 1 {
+                assert_eq!(
+                    job.skips[0].reason,
+                    "a different file with this name is already in MEGA"
+                );
+            } else {
+                assert_eq!(job.completed(), "0 files complete · 1 already in MEGA");
+            }
+        }
+    }
+    #[test]
+    fn downloads_leave_unchanged_local_files_alone_and_skip_different_ones() {
+        // The fake cloud file has size 7 and modified time 0.
+        for (data, present, skipped) in [(&b"payload"[..], 1, 0), (&b"mine!!!"[..], 0, 1)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let destination = tmp.path().canonicalize().unwrap();
+            let local = destination.join("folder/test.txt");
+            fs::create_dir(local.parent().unwrap()).unwrap();
+            fs::write(&local, data).unwrap();
+            if present == 1 {
+                fs::File::options()
+                    .write(true)
+                    .open(&local)
+                    .unwrap()
+                    .set_modified(std::time::UNIX_EPOCH)
+                    .unwrap();
+            }
+            let shared = shared();
+            let mut remote = Fake {
+                tree: Some([(3, vec![entry(4)])].into()),
+                ..Fake::default()
+            };
+            let mut engine = Engine::new(&mut remote, shared.clone());
+            engine.command(Command::Download {
+                entry: entry(3),
+                destination: destination.clone(),
+                overwrite: false,
+            });
+            for _ in 0..10 {
+                engine.remote.complete = true;
+                tick_with_disk(&mut engine);
+            }
+            let job = snapshot(&shared).jobs[0].clone();
+            assert_eq!(job.state, JobState::Complete, "{:?}", job.error);
+            assert_eq!((job.files, job.present, job.skipped), (0, present, skipped));
+            assert_eq!(fs::read(&local).unwrap(), data);
+            if skipped == 1 {
+                assert_eq!(&*job.skips[0].path, "folder/test.txt");
+            }
+        }
     }
     #[test]
     fn queue_capacity_is_enforced_without_dropping_existing_jobs() {

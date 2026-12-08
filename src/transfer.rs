@@ -169,7 +169,17 @@ fn copy_to(source: &File, directory: &File, name: &str, cancel: &AtomicBool) -> 
     copy_file(source, &file, cancel)?;
     Ok(file)
 }
-pub fn existing(directory: &File, name: &str) -> Result<Option<(u64, u64)>> {
+/// What already sits at a download's destination name.
+pub struct Existing {
+    /// Device and inode, to tell apart two cloud items that map to one file.
+    pub identity: (u64, u64),
+    pub file: bool,
+    pub directory: bool,
+    pub size: i64,
+    /// Modification time in whole seconds, as MEGA records it.
+    pub modified: i64,
+}
+pub fn existing(directory: &File, name: &str) -> Result<Option<Existing>> {
     permitted(name)?;
     match at::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(m) => {
@@ -177,7 +187,15 @@ pub fn existing(directory: &File, name: &str) -> Result<Option<(u64, u64)>> {
             let dev = m.st_dev as u64;
             #[cfg(not(target_os = "macos"))]
             let dev = m.st_dev;
-            Ok(Some((dev, m.st_ino)))
+            let kind = at::FileType::from_raw_mode(m.st_mode);
+            Ok(Some(Existing {
+                identity: (dev, m.st_ino),
+                file: kind.is_file(),
+                directory: kind.is_dir(),
+                size: m.st_size,
+                #[allow(clippy::unnecessary_cast)]
+                modified: m.st_mtime as i64,
+            }))
         }
         Err(rustix::io::Errno::NOENT) => Ok(None),
         Err(e) => Err(e.into()),

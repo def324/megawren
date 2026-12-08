@@ -127,6 +127,9 @@ pub struct JobView {
     /// `SKIP_LIST`; `skipped` counts them all.
     pub skipped: usize,
     pub skips: Vec<Skip>,
+    /// Files that were already at the destination, unchanged, so they needed
+    /// no transfer.
+    pub present: usize,
 }
 /// How many skipped items a job remembers by name.
 pub const SKIP_LIST: usize = 50;
@@ -141,9 +144,11 @@ impl JobView {
     pub fn skip_advice(&self) -> &'static str {
         match self.direction {
             Direction::Upload => {
-                "To include them, fix them on this computer and upload them again."
+                "Fix or rename them, then upload again. Files already in MEGA won’t upload twice."
             }
-            Direction::Download => "To include them, rename them in MEGA and download them again.",
+            Direction::Download => {
+                "Rename them, or allow replacing files, then download again. Files already here won’t download twice."
+            }
         }
     }
     pub fn skipped_label(&self) -> String {
@@ -170,22 +175,26 @@ impl JobView {
         (self.speed > 0.0).then_some(self.left()? as f64 / self.speed)
     }
     pub fn completed(&self) -> String {
-        let files = if self.files == 1 { "file" } else { "files" };
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let mut parts = vec![format!("{} complete", plural(self.files, "file", "files"))];
         if self.folders > 0 {
-            format!(
-                "{} {} complete · {} {} created",
-                self.files,
-                files,
-                self.folders,
-                if self.folders == 1 {
-                    "folder"
-                } else {
-                    "folders"
-                }
-            )
-        } else {
-            format!("{} {} complete", self.files, files)
+            parts.push(format!(
+                "{} created",
+                plural(self.folders, "folder", "folders")
+            ));
         }
+        if self.present > 0 {
+            parts.push(format!(
+                "{} already {}",
+                self.present,
+                match self.direction {
+                    Direction::Upload => "in MEGA",
+                    Direction::Download => "here",
+                }
+            ));
+        }
+        parts.join(" · ")
     }
 }
 #[derive(Clone)]
@@ -542,6 +551,7 @@ mod tests {
             error: None,
             skipped: 0,
             skips: Vec::new(),
+            present: 0,
         }
     }
     #[test]

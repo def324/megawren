@@ -301,9 +301,23 @@ impl Picker {
         Ok(())
     }
     pub fn check_download_names(&mut self, entries: &[super::model::Entry]) {
-        self.conflict = entries
-            .iter()
-            .any(|entry| std::fs::symlink_metadata(self.directory.join(&entry.name)).is_ok());
+        self.conflict = entries.iter().any(|entry| self.conflicts(entry));
+    }
+    /// Whether downloading `entry` here meets something in its way. A file
+    /// with the same size and modified time is already here and is left
+    /// alone. A folder merges into an existing one, where files inside it may
+    /// still differ.
+    pub fn conflicts(&self, entry: &super::model::Entry) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::symlink_metadata(self.directory.join(&entry.name)) {
+            Err(_) => false,
+            Ok(_) if entry.folder => true,
+            Ok(local) => {
+                !(local.is_file()
+                    && i64::try_from(local.len()) == Ok(entry.size)
+                    && local.mtime() == entry.modified)
+            }
+        }
     }
     pub fn sources(&self) -> Result<Vec<PathBuf>> {
         ensure!(

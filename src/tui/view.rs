@@ -972,7 +972,7 @@ fn transfers(frame: &mut Frame<'_>, state: &Snapshot, focus: Option<TransferFocu
                 info.push(Line::styled(detail, accent()));
             }
         }
-        if job.files > 0 || job.folders > 0 {
+        if job.files > 0 || job.folders > 0 || job.present > 0 {
             info.push(Line::raw(job.completed()));
         }
         if let Some(error) = &job.error {
@@ -2097,6 +2097,7 @@ mod tests {
             error: None,
             skipped: 0,
             skips: Vec::new(),
+            present: 0,
         });
         terminal.draw(|f| draw(f, &ui, &state)).unwrap();
         let text = terminal

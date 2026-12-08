@@ -754,7 +754,7 @@ impl Ui {
                 {
                     if entries
                         .iter()
-                        .any(|entry| picker.directory.join(&entry.name).exists() && !entry.folder)
+                        .any(|entry| !entry.folder && picker.conflicts(entry))
                         && !*overwrite
                     {
                         picker.check_download_names(entries);

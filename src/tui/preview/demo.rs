@@ -182,6 +182,7 @@ fn transfer(id: u64, direction: Direction, file: &Entry, destination: &str) -> J
         error: None,
         skipped: 0,
         skips: Vec::new(),
+        present: 0,
         destination: destination.into(),
     }
 }

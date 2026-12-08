@@ -340,14 +340,12 @@ fn live_folder_names_and_skips() -> Result<()> {
                 std::thread::sleep(Duration::from_millis(50));
             }
         };
-        let up = run(
-            &mut remote,
-            Command::Upload {
-                parent: folder,
-                destination: name.clone(),
-                sources: vec![local],
-            },
-        )?;
+        let upload = || Command::Upload {
+            parent: folder,
+            destination: name.clone(),
+            sources: vec![local.clone()],
+        };
+        let up = run(&mut remote, upload())?;
         ensure!(
             up.state == JobState::Complete && up.files == 1 && up.skipped == 2,
             "Upload: {:?} files={} skipped={} {:?}",
@@ -356,19 +354,29 @@ fn live_folder_names_and_skips() -> Result<()> {
             up.skipped,
             up.error
         );
+        // Uploading again finds the file already in MEGA.
+        let again = run(&mut remote, upload())?;
+        ensure!(
+            again.state == JobState::Complete
+                && (again.files, again.present, again.skipped) == (0, 1, 2),
+            "Second upload: files={} present={} skipped={} {:?}",
+            again.files,
+            again.present,
+            again.skipped,
+            again.error
+        );
         let cloud = remote
             .find(folder, "ebooks")?
             .context("Uploaded folder missing")?;
         let dest = base.join("download");
         fs::create_dir(&dest)?;
-        let down = run(
-            &mut remote,
-            Command::Download {
-                entry: cloud.into(),
-                destination: dest.clone(),
-                overwrite: false,
-            },
-        )?;
+        let cloud: crate::tui::model::Entry = cloud.into();
+        let download = || Command::Download {
+            entry: cloud.clone(),
+            destination: dest.clone(),
+            overwrite: false,
+        };
+        let down = run(&mut remote, download())?;
         ensure!(
             down.state == JobState::Complete && down.files == 1 && down.skipped == 0,
             "Download: {:?} {:?}",
@@ -376,6 +384,17 @@ fn live_folder_names_and_skips() -> Result<()> {
             down.error
         );
         ensure!(fs::read(dest.join("ebooks/Dune: Messiah? <2>.epub"))? == b"payload");
+        // Downloading again finds the file already here.
+        let again = run(&mut remote, download())?;
+        ensure!(
+            again.state == JobState::Complete
+                && (again.files, again.present, again.skipped) == (0, 1, 0),
+            "Second download: files={} present={} skipped={} {:?}",
+            again.files,
+            again.present,
+            again.skipped,
+            again.error
+        );
         Ok(())
     })();
     let cleanup = (|| -> Result<()> {
