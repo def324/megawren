@@ -36,6 +36,9 @@ public:
     void public_file(rust::Str link);
     void public_folder(rust::Str link);
     Entry public_entry();
+    void protect_link(rust::Str link, rust::Str password, bool encrypt);
+    void export_node(uint64_t id);
+    rust::String result_link();
     void download(uint64_t id, rust::Str path);
     rust::Vec<Entry> named_children(uint64_t parent, rust::Str name, size_t offset);
     rust::Vec<Entry> matching_children(uint64_t parent, rust::Str pattern, size_t offset, size_t limit);

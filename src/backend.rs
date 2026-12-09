@@ -88,6 +88,10 @@ impl Backend {
             idle_limit,
         )
     }
+    #[cfg(test)]
+    pub fn wait(&mut self) -> Result<()> {
+        self.wait_for(Stage::Working)
+    }
     pub fn wait_for(&mut self, label: Stage) -> Result<()> {
         let code = self.wait_code(label)?;
         if code != 0 {
@@ -98,9 +102,6 @@ impl Backend {
             bail!("MEGA request failed ({code})");
         }
         Ok(())
-    }
-    pub fn wait(&mut self) -> Result<()> {
-        self.wait_for(Stage::Working)
     }
     pub fn restore(&mut self, session: &str, use_cache: bool) -> Result<()> {
         crate::input::check(&self.cancel)?;

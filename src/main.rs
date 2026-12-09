@@ -6,6 +6,7 @@ mod display;
 mod error;
 mod feedback;
 mod input;
+mod link;
 mod manage;
 mod operation;
 mod preview;
@@ -15,7 +16,7 @@ mod text;
 mod transfer;
 mod tui;
 mod vault;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use feedback::Confirmation;
 use operation::Stage;
@@ -60,10 +61,10 @@ enum Command {
     },
     /// Download files or folders into a local directory
     #[command(
-        override_usage = "megawren get [OPTIONS] [REMOTE_OR_LINK]\n       megawren get [OPTIONS] <REMOTE>... <LOCAL_DIR>"
+        override_usage = "megawren get [OPTIONS] [REMOTE_OR_LINK]\n       megawren get [OPTIONS] <REMOTE>... <LOCAL_DIR>\n       megawren get [OPTIONS] <LINK> <LOCAL_DIR>"
     )]
     Get {
-        /// One path downloads here. With two or more paths, the last is an existing local directory.
+        /// A remote path or public MEGA link downloads here. With two or more paths, the last is an existing local directory. Run without paths to be asked for them, which keeps a link's key out of shell history.
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
         /// Replace existing local files, including files inside downloaded folders.
@@ -118,6 +119,66 @@ enum Command {
     /// Show local state locations
     Status,
 }
+/// Opens a public link for download without signing in.
+fn open_link(backend: &mut backend::Backend, public: &cli::Public) -> Result<link::Link> {
+    let link = match public {
+        cli::Public::Link(link) => link.clone(),
+        cli::Public::Protected { link, password } => {
+            backend.api().protect_link(link, password, false)?;
+            match backend.wait_code(Stage::Working)? {
+                0 => (),
+                -14 => bail!("Wrong password for this link"),
+                code => bail!("Could not open the protected link ({code})"),
+            }
+            let text = Zeroizing::new(backend.api().result_link()?);
+            link::parse_decrypted(&text)?
+        }
+    };
+    let text = link.canonical()?;
+    match link.kind {
+        link::Kind::Folder => {
+            backend.api().public_folder(&text)?;
+            link_result(backend, Stage::Working)?;
+            backend.api().fetch()?;
+            link_result(backend, Stage::LoadingShared)?;
+        }
+        link::Kind::File => {
+            backend.api().public_file(&text)?;
+            link_result(backend, Stage::Working)?;
+        }
+    }
+    Ok(link)
+}
+
+fn link_result(backend: &mut backend::Backend, stage: Stage) -> Result<()> {
+    match backend.wait_code(stage)? {
+        0 => Ok(()),
+        -9 => bail!("This link no longer works. The item was deleted or the link was turned off."),
+        -16 => bail!("MEGA has taken this item down."),
+        -14 => bail!("The decryption key in this link is wrong."),
+        -2 => bail!("Invalid MEGA link"),
+        code => {
+            let detail = backend.api().errors()?;
+            ensure!(detail.is_empty(), "{detail}");
+            bail!("MEGA could not open this link ({code})")
+        }
+    }
+}
+
+fn linked_entry(backend: &mut backend::Backend, link: &link::Link) -> Result<bridge::ffi::Entry> {
+    match (link.kind, link.item) {
+        (link::Kind::File, _) => Ok(backend.api().public_entry()?),
+        (link::Kind::Folder, None) => {
+            let root = backend.api().root()?;
+            Ok(backend.api().info(root)?)
+        }
+        (link::Kind::Folder, Some(item)) => backend
+            .api()
+            .info(item)
+            .map_err(|_| anyhow::anyhow!("The linked item isn’t in this shared folder anymore.")),
+    }
+}
+
 pub fn line(label: &str, cancel: &AtomicBool) -> Result<String> {
     if let Some(value) = feedback::read(label, false, 32768, None, cancel) {
         return Ok(value?.to_string());
@@ -319,22 +380,11 @@ fn run_account(mut args: Args, cancelled: Arc<AtomicBool>) -> Result<()> {
     let mut backend = backend::Backend::deferred(&state, cancelled.clone())?;
     let result = (|| -> Result<()> {
         let mut startup_feedback = None;
+        let mut opened = None;
         if let Some(link) = transfer.as_ref().and_then(cli::Transfer::public_link) {
             backend.initialize()?;
             startup_feedback = Some(operation::StartupFeedback::begin());
-            if link.starts_with("https://mega.nz/folder/") {
-                backend.api().public_folder(link)?;
-                backend.wait()?;
-                backend.api().fetch()?;
-                backend.wait_for(Stage::LoadingShared)?;
-            } else {
-                ensure!(
-                    link.starts_with("https://mega.nz/file/"),
-                    "Unsupported MEGA link format"
-                );
-                backend.api().public_file(link)?;
-                backend.wait()?;
-            }
+            opened = Some(open_link(&mut backend, link)?);
         } else if state.path.join("session.enc").try_exists()?
             && !matches!(args.command, Some(Command::Login))
         {
@@ -457,17 +507,12 @@ fn run_account(mut args: Args, cancelled: Arc<AtomicBool>) -> Result<()> {
             return match transfer {
                 cli::Transfer::Get {
                     sources,
+                    public: _,
                     destination,
                     overwrite,
                 } => {
-                    let entries = if public {
-                        let entry = if sources[0].starts_with("https://mega.nz/file/") {
-                            backend.api().public_entry()?
-                        } else {
-                            let root = backend.api().root()?;
-                            backend.api().info(root)?
-                        };
-                        vec![entry]
+                    let entries = if let Some(link) = &opened {
+                        vec![linked_entry(&mut backend, link)?]
                     } else {
                         backend.download_entries(sources.iter().map(|path| path.as_str()))?
                     };

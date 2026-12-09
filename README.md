@@ -12,6 +12,7 @@ Megawren is a MEGA terminal client for MEGA on macOS 15 or later and Linux. It u
 
 - Sign in with two-factor authentication. Save your login with an optional local passphrase.
 - Upload and download files or folders, and keep working while they transfer. Follow or cancel each transfer.
+- Download public MEGA file and folder links without an account, including password-protected links.
 - Rename, move, or copy selected items. Restore files and folders from the Rubbish Bin.
 - Preview text files and images on request.
 - Use `ls`, `get`, `put`, `mkdir`, `mv`, `cp`, and `rm` in scripts. `ls --json` gives a machine-readable listing.
@@ -115,7 +116,7 @@ megawren put ./reports/*.csv /Reports
 
 With one path, `get` downloads here and `put` uploads to `/`. With two or more paths, the last one is the destination directory. It must already exist. Files and folders can travel together in one command.
 
-A file that's already at the destination with the same size and modified time counts as done. Run the same command again to finish an interrupted transfer, and only the missing files move. A different file with the same name is skipped. Downloads replace it only if you pass `--overwrite`, and uploads never replace it. An item that can't be transferred is also skipped, such as a link, a special file, or a name with control characters. Megawren lists each skipped item with the reason, the rest of the transfer continues, and the command exits with an error. If a batch fails, completed files stay in place and the command exits with an error. For a direct public file or folder link, run `megawren get`, paste the link at the hidden prompt, then choose a download directory. Press Enter to use the current directory. A link that selects an item inside a shared folder is unsupported.
+A file that's already at the destination with the same size and modified time counts as done. Run the same command again to finish an interrupted transfer, and only the missing files move. A different file with the same name is skipped. Downloads replace it only if you pass `--overwrite`, and uploads never replace it. An item that can't be transferred is also skipped, such as a link, a special file, or a name with control characters. Megawren lists each skipped item with the reason, the rest of the transfer continues, and the command exits with an error. If a batch fails, completed files stay in place and the command exits with an error. To download a public link, see [Download a MEGA link](#download-a-mega-link).
 
 Organize files in MEGA the same way:
 
@@ -136,6 +137,28 @@ megawren --unlock-stdin ls --json /Reports <&3 >reports.json
 ```
 
 `ls --json` writes an array of objects with `name`, `type` (`file` or `dir`), and `size` in bytes. Folders and unknown sizes use `null`. Pipes, redirects, and JSON output turn off progress animations. Errors and storage notices go to stderr. Shell commands exit with 0 on success, 1 on failure (including partial transfers), 2 for invalid syntax, or 130 on Ctrl-C.
+
+### Download a MEGA link
+
+Public file and folder links download without a MEGA account or sign-in.
+
+```sh
+megawren get
+```
+
+Paste the link at the hidden prompt, then choose a download directory. Press Enter to use the current directory. You can also pass the link and directory as arguments, but the link's key then ends up in your shell history. Quote the link so the shell leaves `#` and `?` alone.
+
+```sh
+megawren get 'https://mega.nz/folder/…#…' ./downloads
+```
+
+- Links from `mega.nz` and `mega.co.nz` work, including the older `#!` and `#F!` forms and embed links.
+- A link to a file or folder inside a shared folder downloads only that item.
+- If the key was sent separately from the link, Megawren asks for it.
+- For a password-protected link (`#P!`), Megawren asks for the password.
+- Run the same command again to finish an interrupted download. Files already there are skipped.
+
+Album links aren't supported. Download one link per command.
 
 ## What stays on disk?
 

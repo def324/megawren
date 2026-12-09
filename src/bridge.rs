@@ -124,6 +124,17 @@ pub mod ffi {
         fn public_file(self: Pin<&mut Client>, link: &str) -> Result<()>;
         fn public_folder(self: Pin<&mut Client>, link: &str) -> Result<()>;
         fn public_entry(self: Pin<&mut Client>) -> Result<Entry>;
+        /// Decrypts a `#P!` link, or with `encrypt` makes one.
+        fn protect_link(
+            self: Pin<&mut Client>,
+            link: &str,
+            password: &str,
+            encrypt: bool,
+        ) -> Result<()>;
+        /// Live tests only: creates a public link.
+        #[allow(dead_code)]
+        fn export_node(self: Pin<&mut Client>, id: u64) -> Result<()>;
+        fn result_link(self: Pin<&mut Client>) -> Result<String>;
         fn download(self: Pin<&mut Client>, id: u64, path: &str) -> Result<()>;
         fn named_children(
             self: Pin<&mut Client>,

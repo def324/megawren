@@ -22,7 +22,8 @@ namespace {
 struct Secret {
     std::string value;
     explicit Secret(rust::Str s): value(s) {}
-    ~Secret() { if (!value.empty()) sodium_memzero(value.data(), value.size()); }
+    ~Secret() { clear(); }
+    void clear() { if (!value.empty()) sodium_memzero(value.data(), value.size()); value.clear(); }
 };
 LinkState directLink(MegaNode& n) {
     if (!n.isExported()) return LinkState::None;
@@ -188,6 +189,8 @@ struct Client::Impl : MegaRequestListener, MegaTransferListener, MegaGlobalListe
         if (source && source->getName()) requestNames[request->getTag()] = source->getName();
     }
     std::unique_ptr<MegaNode> publicNode;
+    Secret linkText{rust::Str()};
+    bool folderLink = false;
     std::unique_ptr<MegaCancelToken> token;
     // Last field: destroyed first, while listeners and mutex are still alive.
     std::unique_ptr<MegaApi> api;
@@ -224,6 +227,15 @@ struct Client::Impl : MegaRequestListener, MegaTransferListener, MegaGlobalListe
             if (r->getType() == MegaRequest::TYPE_GET_PUBLIC_NODE && e->getErrorCode() == 0)
                 publicNode.reset(r->getPublicMegaNode());
             int code = e->getErrorCode();
+            // Public links with a wrong key still open, with undecryptable names.
+            // Account fetches use the same flag for something else.
+            if (!code && r->getFlag() && (r->getType() == MegaRequest::TYPE_GET_PUBLIC_NODE ||
+                                          (folderLink && r->getType() == MegaRequest::TYPE_FETCH_NODES)))
+                code = MegaError::API_EKEY;
+            if (r->getType() == MegaRequest::TYPE_PASSWORD_LINK && !code && r->getText())
+                linkText.value = r->getText();
+            if (r->getType() == MegaRequest::TYPE_EXPORT && !code && r->getLink())
+                linkText.value = r->getLink();
             std::string temporary;
             if (r->getType()==MegaRequest::TYPE_COPY && r->getName() && publications.count(r->getName())) {
                 temporary = r->getName();
@@ -503,7 +515,25 @@ void Client::mkdir(uint64_t id, rust::Str name) {
 }
 uint64_t Client::result_node() { std::lock_guard lock(impl->mutex); return impl->node; }
 void Client::public_file(rust::Str link) { Secret s(link); impl->begin(); impl->api->getPublicNode(s.value.c_str(),impl.get()); }
-void Client::public_folder(rust::Str link) { Secret s(link); impl->begin(); impl->api->loginToFolder(s.value.c_str(),impl.get()); }
+void Client::public_folder(rust::Str link) { Secret s(link); impl->begin(); impl->folderLink=true; impl->api->loginToFolder(s.value.c_str(),impl.get()); }
+void Client::protect_link(rust::Str link, rust::Str password, bool encrypt) {
+    Secret l(link), p(password); impl->begin();
+    { std::lock_guard lock(impl->mutex); impl->linkText.clear(); }
+    if (encrypt) impl->api->encryptLinkWithPassword(l.value.c_str(), p.value.c_str(), impl.get());
+    else impl->api->decryptPasswordProtectedLink(l.value.c_str(), p.value.c_str(), impl.get());
+}
+void Client::export_node(uint64_t id) {
+    auto n=impl->get(id); impl->begin();
+    { std::lock_guard lock(impl->mutex); impl->linkText.clear(); }
+    impl->api->exportNode(n.get(), 0, false, false, impl.get());
+}
+rust::String Client::result_link() {
+    std::lock_guard lock(impl->mutex);
+    if (impl->linkText.value.empty()) throw std::runtime_error("No link");
+    rust::String link(impl->linkText.value);
+    impl->linkText.clear();
+    return link;
+}
 Entry Client::public_entry() { std::lock_guard lock(impl->mutex); if(!impl->publicNode) throw std::runtime_error("Invalid public file"); return entry(*impl->api, *impl->publicNode); }
 void Client::download(uint64_t id,rust::Str path) {
     auto n=impl->get(id); std::string p(path);

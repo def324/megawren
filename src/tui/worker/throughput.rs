@@ -412,3 +412,204 @@ fn live_folder_names_and_skips() -> Result<()> {
     logout?;
     remote.finish()
 }
+
+#[test]
+#[ignore = "exports a small folder from an injected isolated account and downloads it through each public link form"]
+fn live_public_links() -> Result<()> {
+    use crate::{cli::Public, link};
+    let email = Zeroizing::new(std::env::var("MEGAWREN_TEST_USER")?);
+    let password = Zeroizing::new(std::env::var("MEGAWREN_TEST_PASSWORD")?);
+    let tmp = tempfile::tempdir()?;
+    let base = tmp.path().canonicalize()?;
+    let state = state::State::at(base.join("state"))?;
+    let mut remote = Backend::new(&state, Arc::new(AtomicBool::new(false)))?;
+    remote.login(&email, &password)?;
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("Entropy unavailable"))?;
+    let name = format!("megawren-links-{:032x}", u128::from_be_bytes(random));
+    let mut fixture = None;
+    let run = |backend: &mut Backend, entry: crate::bridge::ffi::Entry, dest: &Path| {
+        let shared = Arc::new(Mutex::new(Snapshot::default()));
+        let mut engine = Engine::new(backend, shared.clone());
+        engine.enqueue(Command::Download {
+            entry: entry.into(),
+            destination: dest.to_owned(),
+            overwrite: false,
+        })?;
+        let start = Instant::now();
+        loop {
+            engine.tick();
+            let job = snapshot(&shared).jobs[0].clone();
+            if job.state.terminal() {
+                ensure!(job.state == JobState::Complete, "Download: {:?}", job.error);
+                return Ok(job.files);
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(300),
+                "Download timed out"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // Opens a link in a fresh signed-out session and downloads what it points at.
+    let mut count = 0;
+    let mut fetch = |public: Public| -> Result<(PathBuf, usize)> {
+        count += 1;
+        let state = state::State::at(base.join(format!("anonymous-{count}")))?;
+        let mut anonymous = Backend::deferred(&state, Arc::new(AtomicBool::new(false)))?;
+        anonymous.initialize()?;
+        let result = (|| {
+            let link = crate::open_link(&mut anonymous, &public)?;
+            let entry = crate::linked_entry(&mut anonymous, &link)?;
+            let dest = base.join(format!("download-{count}"));
+            fs::create_dir(&dest)?;
+            let files = run(&mut anonymous, entry, &dest)?;
+            Ok((dest, files))
+        })();
+        anonymous.finish()?;
+        result
+    };
+    let plain = |text: &str| -> Result<Public> {
+        match link::parse(text)? {
+            link::Parsed::Plain(link) => Ok(Public::Link(link)),
+            link::Parsed::Protected(_) => bail!("Unexpected protected link"),
+        }
+    };
+    let result = (|| -> Result<()> {
+        remote.load_drive()?;
+        let root = remote.api().root()?;
+        remote.api().mkdir(root, &name)?;
+        remote.wait()?;
+        let folder = remote.api().result_node()?;
+        fixture = Some(folder);
+        let local = base.join("shared");
+        fs::create_dir_all(local.join("inner"))?;
+        fs::write(local.join("top.txt"), b"top")?;
+        fs::write(local.join("inner/deep.txt"), b"deep")?;
+        let shared = Arc::new(Mutex::new(Snapshot::default()));
+        let mut engine = Engine::new(&mut remote, shared.clone());
+        engine.enqueue(Command::Upload {
+            parent: folder,
+            destination: name.clone(),
+            sources: vec![local.clone()],
+        })?;
+        let start = Instant::now();
+        loop {
+            engine.tick();
+            let job = snapshot(&shared).jobs[0].clone();
+            if job.state.terminal() {
+                ensure!(job.state == JobState::Complete, "Upload: {:?}", job.error);
+                break;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(300),
+                "Upload timed out"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(engine);
+        let cloud = remote
+            .find(folder, "shared")?
+            .context("Uploaded folder missing")?;
+        let top = remote
+            .find(cloud.id, "top.txt")?
+            .context("top.txt missing")?;
+        let inner = remote.find(cloud.id, "inner")?.context("inner missing")?;
+        let mut export = |id: u64| -> Result<Zeroizing<String>> {
+            remote.api().export_node(id)?;
+            remote.wait().context("Export")?;
+            Ok(Zeroizing::new(remote.api().result_link()?))
+        };
+        let folder_link = export(cloud.id)?;
+        let file_link = export(top.id)?;
+        let (handle, key) = folder_link
+            .rsplit_once('/')
+            .and_then(|(_, tail)| tail.split_once('#'))
+            .context("Unexpected folder link format")?;
+        let (handle, key) = (handle.to_owned(), Zeroizing::new(key.to_owned()));
+        let tree = |dest: &Path| -> Result<()> {
+            ensure!(fs::read(dest.join("shared/top.txt"))? == b"top");
+            ensure!(fs::read(dest.join("shared/inner/deep.txt"))? == b"deep");
+            Ok(())
+        };
+
+        let (dest, files) = fetch(plain(&folder_link)?).context("Folder link")?;
+        ensure!(files == 2, "Folder link: {files} files");
+        tree(&dest)?;
+        let (dest, _) = fetch(plain(&format!("mega.co.nz/#F!{handle}!{}", key.as_str()))?)?;
+        tree(&dest)?;
+        let (dest, files) = fetch(plain(&file_link)?)?;
+        ensure!(files == 1 && fs::read(dest.join("top.txt"))? == b"top");
+        let item = |kind: &str, id: u64| {
+            format!(
+                "https://mega.nz/folder/{handle}#{}/{kind}/{}",
+                key.as_str(),
+                link::encode_handle(id)
+            )
+        };
+        let (dest, _) = fetch(plain(&item("file", top.id))?)?;
+        ensure!(fs::read(dest.join("top.txt"))? == b"top");
+        ensure!(
+            !dest.join("inner").exists(),
+            "Item link downloaded more than the item"
+        );
+        let (dest, _) = fetch(plain(&item("folder", inner.id))?)?;
+        ensure!(fs::read(dest.join("inner/deep.txt"))? == b"deep");
+        ensure!(
+            !dest.join("top.txt").exists(),
+            "Item link downloaded more than the item"
+        );
+
+        remote
+            .api()
+            .protect_link(&folder_link, "correct horse", true)?;
+        remote.wait()?;
+        let protected = Zeroizing::new(remote.api().result_link()?);
+        let link::Parsed::Protected(protected) = link::parse(&protected)? else {
+            bail!("Expected a #P! link");
+        };
+        let (dest, _) = fetch(Public::Protected {
+            link: protected.clone(),
+            password: Zeroizing::new("correct horse".into()),
+        })?;
+        tree(&dest)?;
+        let wrong = fetch(Public::Protected {
+            link: protected,
+            password: Zeroizing::new("wrong".into()),
+        })
+        .err()
+        .context("Wrong password accepted")?;
+        ensure!(wrong.to_string().contains("Wrong password"), "{wrong}");
+        let mut bad = key.as_bytes().to_vec();
+        bad[0] = if bad[0] == b'A' { b'B' } else { b'A' };
+        let bad = format!(
+            "https://mega.nz/folder/{handle}#{}",
+            std::str::from_utf8(&bad)?
+        );
+        let wrong = fetch(plain(&bad)?).err().context("Wrong key accepted")?;
+        ensure!(
+            wrong.to_string().contains("key in this link is wrong"),
+            "{wrong}"
+        );
+        let missing = format!("https://mega.nz/folder/{}#{}", "AAAAAAAA", key.as_str());
+        let gone = fetch(plain(&missing)?)
+            .err()
+            .context("Missing folder opened")?;
+        ensure!(gone.to_string().contains("no longer works"), "{gone}");
+        Ok(())
+    })();
+    let cleanup = (|| -> Result<()> {
+        if let Some(id) = fixture {
+            ensure!(remote.api().info(id)?.name == name, "Fixture changed");
+            let epoch = remote.api().generation();
+            remote.api().change(4, id, 0, "", epoch)?;
+            remote.wait()?;
+        }
+        Ok(())
+    })();
+    let logout = remote.revoke_on_exit();
+    result?;
+    cleanup?;
+    logout?;
+    remote.finish()
+}
