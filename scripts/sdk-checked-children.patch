@@ -1,6 +1,26 @@
+--- a/include/mega/nodemanager.h
++++ b/include/mega/nodemanager.h
+@@ -448,7 +448,7 @@
+     // read children from DB and load them in memory
+     sharedNode_list getChildren(const Node* parent, CancelToken cancelToken = CancelToken());
+ 
+-    sharedNode_vector getChildren(const NodeSearchFilter& filter, int order, CancelToken cancelFlag, const NodeSearchPage& page);
++    sharedNode_vector getChildren(const NodeSearchFilter& filter, int order, CancelToken cancelFlag, const NodeSearchPage& page, bool* complete = nullptr);
+ 
+     // get up to "maxcount" nodes, not older than "since", ordered by creation time
+     // Note: nodes are read from DB and loaded in memory
+@@ -809,7 +809,7 @@
+                                            CancelToken cancelFlag,
+                                            const NodeSearchPage& page);
+     sharedNode_vector processUnserializedNodes(const std::vector<std::pair<NodeHandle, NodeSerialized>>& nodesFromTable, CancelToken cancelFlag);
+-    sharedNode_vector getChildren_internal(const NodeSearchFilter& filter, int order, CancelToken cancelFlag, const NodeSearchPage& page);
++    sharedNode_vector getChildren_internal(const NodeSearchFilter& filter, int order, CancelToken cancelFlag, const NodeSearchPage& page, bool* complete = nullptr);
+     sharedNode_vector getRecentNodes_internal(const NodeSearchPage& page, m_time_t since);
+ 
+     // node temporary in memory, which will be removed upon write to DB
 --- a/include/megaapi.h
 +++ b/include/megaapi.h
-@@ -20279,6 +20279,9 @@
+@@ -20654,6 +20654,9 @@
           */
          MegaNodeList* getChildren(const MegaSearchFilter *filter, int order = ORDER_NONE, MegaCancelToken *cancelToken = nullptr, const MegaSearchPage* searchPage = nullptr);
  
@@ -12,19 +32,32 @@
           *
 --- a/include/megaapi_impl.h
 +++ b/include/megaapi_impl.h
-@@ -4993,7 +4993,7 @@
- 		int getNumChildren(MegaNode* parent);
- 		int getNumChildFiles(MegaNode* parent);
-         int getNumChildFolders(MegaNode* parent);
+@@ -5207,7 +5207,7 @@
+         MegaFolderChildInfo* getFolderDirectChildInfo(MegaNode* parent,
+                                                       bool excludeSensitives,
+                                                       bool queryMimeTypeNum);
 -        MegaNodeList* getChildren(const MegaSearchFilter* filter, int order, CancelToken cancelToken, const MegaSearchPage* searchPage);
 +        MegaNodeList* getChildren(const MegaSearchFilter* filter, int order, CancelToken cancelToken, const MegaSearchPage* searchPage, bool checked = false);
          MegaNodeList* listChildNodesLexicographically(
              const handle parenthandle,
              CancelToken cancelFlag,
+--- a/src/db/sqlite.cpp
++++ b/src/db/sqlite.cpp
+@@ -1175,6 +1175,10 @@
+             node.mMediaTs = static_cast<uint64_t>(sqlite3_column_int64(stmt, 3));
+             nodes.insert(nodes.end(), std::make_pair(nodeHandle, std::move(node)));
+         }
++        else
++        {
++            return false;
++        }
+     }
+ 
+     errorHandler(sqlResult, "Process sql query", true);
 --- a/src/megaapi.cpp
 +++ b/src/megaapi.cpp
-@@ -4898,6 +4898,11 @@
- 	return pImpl->getNumChildFolders(parent);
+@@ -5001,6 +5001,11 @@
+     return pImpl->getFolderDirectChildInfo(parent, excludeSensitives, queryMimeTypeNum);
  }
  
 +MegaNodeList* MegaApi::getChildrenChecked(const MegaSearchFilter* filter, int order, const MegaSearchPage* page)
@@ -37,8 +70,8 @@
      return pImpl->getChildren(filter, order, convertToCancelToken(cancelToken), searchPage);
 --- a/src/megaapi_impl.cpp
 +++ b/src/megaapi_impl.cpp
-@@ -19927,7 +19927,7 @@
-     return static_cast<int>(client->mNodeManager.getNumberOfChildrenByType(parent->nodeHandle(), FOLDERNODE));
+@@ -20108,7 +20108,7 @@
+     return new MegaFolderChildInfoPrivate(counts, queryMimeTypeNum, API_OK);
  }
  
 -MegaNodeList *MegaApiImpl::getChildren(const MegaSearchFilter* filter, int order, CancelToken cancelToken, const MegaSearchPage* searchPage)
@@ -46,7 +79,7 @@
  {
      // guard against unsupported or removed order criteria
      assert((MegaApi::ORDER_NONE <= order && order <= MegaApi::ORDER_MODIFICATION_DESC) ||
-@@ -19938,8 +19938,8 @@
+@@ -20119,8 +20119,8 @@
      if (!filter || filter->byLocationHandle() == INVALID_HANDLE ||
          (filter->byNodeType() == MegaNode::TYPE_FOLDER && filter->byCategory() != MegaApi::FILE_TYPE_DEFAULT))
      {
@@ -57,7 +90,7 @@
      }
  
      SdkMutexGuard guard(sdkMutex);
-@@ -19947,9 +19947,10 @@
+@@ -20128,9 +20128,10 @@
      NodeSearchFilter nf = searchToNodeFilter(*filter);
  
      const NodeSearchPage& np = searchPage ? NodeSearchPage(searchPage->startingOffset(), searchPage->size()) : NodeSearchPage(0u, 0u);
@@ -70,29 +103,9 @@
  }
  
  MegaNodeList* MegaApiImpl::listChildNodesLexicographically(
---- a/include/mega/nodemanager.h
-+++ b/include/mega/nodemanager.h
-@@ -444,7 +444,7 @@
-     // read children from DB and load them in memory
-     sharedNode_list getChildren(const Node* parent, CancelToken cancelToken = CancelToken());
- 
--    sharedNode_vector getChildren(const NodeSearchFilter& filter, int order, CancelToken cancelFlag, const NodeSearchPage& page);
-+    sharedNode_vector getChildren(const NodeSearchFilter& filter, int order, CancelToken cancelFlag, const NodeSearchPage& page, bool* complete = nullptr);
- 
-     // get up to "maxcount" nodes, not older than "since", ordered by creation time
-     // Note: nodes are read from DB and loaded in memory
-@@ -800,7 +800,7 @@
-                                            CancelToken cancelFlag,
-                                            const NodeSearchPage& page);
-     sharedNode_vector processUnserializedNodes(const std::vector<std::pair<NodeHandle, NodeSerialized>>& nodesFromTable, CancelToken cancelFlag);
--    sharedNode_vector getChildren_internal(const NodeSearchFilter& filter, int order, CancelToken cancelFlag, const NodeSearchPage& page);
-+    sharedNode_vector getChildren_internal(const NodeSearchFilter& filter, int order, CancelToken cancelFlag, const NodeSearchPage& page, bool* complete = nullptr);
-     sharedNode_vector getRecentNodes_internal(const NodeSearchPage& page, m_time_t since);
- 
-     // node temporary in memory, which will be removed upon write to DB
 --- a/src/nodemanager.cpp
 +++ b/src/nodemanager.cpp
-@@ -591,20 +591,22 @@
+@@ -594,20 +594,22 @@
      return nodes;
  }
  
@@ -119,7 +132,7 @@
          return sharedNode_vector();
      }
  
-@@ -614,6 +616,7 @@
+@@ -617,6 +619,7 @@
          shared_ptr<Node> node = getNodeByHandle_internal(NodeHandle().set6byte(filter.byParentHandle()));
          if (!node || node->isSensitiveInherited())
          {
@@ -127,24 +140,11 @@
              return sharedNode_vector();
          }
      }
-@@ -627,6 +630,7 @@
+@@ -630,6 +633,7 @@
  
      sharedNode_vector nodes = processUnserializedNodes(nodesFromTable, cancelFlag);
  
 +    if (complete) *complete = nodes.size() == nodesFromTable.size() && !cancelFlag.isCancelled();
      return nodes;
  }
- 
---- a/src/db/sqlite.cpp
-+++ b/src/db/sqlite.cpp
-@@ -1174,6 +1174,10 @@
-             node.mNode = std::string(static_cast<const char*>(data), static_cast<size_t>(size));
-             node.mMediaTs = static_cast<uint64_t>(sqlite3_column_int64(stmt, 3));
-             nodes.insert(nodes.end(), std::make_pair(nodeHandle, std::move(node)));
-+        }
-+        else
-+        {
-+            return false;
-         }
-     }
  

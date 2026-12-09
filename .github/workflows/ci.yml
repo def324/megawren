@@ -33,8 +33,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: 1.100.1
           components: rustfmt, clippy
       # rust-cache keys on every installed toolchain, and runner images differ
       # in which extra ones they ship. Keep only the pinned toolchain.
@@ -111,8 +112,9 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: 1.100.1
           components: llvm-tools-preview
       - run: |
           active=$(rustup show active-toolchain | cut -d' ' -f1)
@@ -221,7 +223,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      RUST_VERSION: 1.99.1
+      RUST_VERSION: 1.100.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

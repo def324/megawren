@@ -530,7 +530,9 @@ mod tests {
             relocate(&mut backend, &ps(&["/x2", "/y"]), &p("/a/b"), false)?;
             relocate(&mut backend, &ps(&["/a/x", "/a/b/x4"]), &base, true)?;
             for path in ["/a/b", "/a/x", "/a/b/x4", "/a/b/x2", "/a/b/y", "/x", "/x4"] {
-                ensure!(backend.resolve(&p(path)).is_ok(), "{path} is missing");
+                if let Err(e) = backend.resolve(&p(path)) {
+                    bail!("{path} is missing: {e}");
+                }
             }
             for path in ["/x2", "/x3", "/y"] {
                 ensure!(backend.resolve(&p(path)).is_err(), "{path} is still there");

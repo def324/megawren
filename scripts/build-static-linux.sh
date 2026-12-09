@@ -108,7 +108,7 @@ CXXFLAGS="-include $root/native/musl_clockwait.h" MAKEFLAGS=-k BUILD_JOBS=$jobs 
     -DCMAKE_PROJECT_INCLUDE="$root/scripts/static-linux-sdk.cmake"
 
 ccache --show-stats | grep -E 'Hits|Misses' | head -2
-rustup-init -y --profile minimal --default-toolchain "${RUST_VERSION:-1.99.1}" --no-modify-path
+rustup-init -y --profile minimal --default-toolchain "${RUST_VERSION:-1.100.1}" --no-modify-path
 PATH="$CARGO_HOME/bin:$PATH"
 # Embeds the dependency list in the binary so it can be audited after release.
 cargo install --locked --version 0.7.7 cargo-auditable
