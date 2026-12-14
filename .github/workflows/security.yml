@@ -43,15 +43,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Download the latest release's SBOMs
+        id: download
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
           mkdir sboms
-          gh release download --repo "$GITHUB_REPOSITORY" --pattern '*.cdx.json' --dir sboms || true
-          ls -l sboms
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.cdx.json' --dir sboms
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Scan with Grype
-        run: |
-          if ! ls sboms/*.cdx.json >/dev/null 2>&1; then
-            echo "::notice::The latest release has no SBOMs yet. Scanning only the canary."
-          fi
-          sh scripts/scan-sboms.sh sboms
+        env:
+          VERSION: ${{ steps.download.outputs.version }}
+        run: sh scripts/scan-sboms.sh sboms "$VERSION"

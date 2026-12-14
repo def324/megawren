@@ -57,7 +57,9 @@ jobs:
       # Both caches reuse results only when sources, flags and toolchain match.
       # The ccache key ends with "-sdk" because restores match by prefix, and
       # "macos-15" would otherwise also match the "macos-15-intel" cache.
-      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+      # Homebrew can require a large source build just to install ccache on Intel Macs.
+      - if: matrix.runner != 'macos-15-intel'
+        uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
         with:
           key: ${{ matrix.runner }}-sdk
           max-size: 1G
@@ -68,8 +70,8 @@ jobs:
       - run: cargo install --locked --version 0.7.7 cargo-auditable
       - run: ./scripts/build-sdk.sh
         env:
-          CMAKE_C_COMPILER_LAUNCHER: ccache
-          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CMAKE_C_COMPILER_LAUNCHER: ${{ matrix.runner != 'macos-15-intel' && 'ccache' || '' }}
+          CMAKE_CXX_COMPILER_LAUNCHER: ${{ matrix.runner != 'macos-15-intel' && 'ccache' || '' }}
       - run: cargo fmt --check && cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: ./scripts/cargo.sh test --locked
       - run: ./scripts/cargo.sh clippy --all-targets --locked -- -D warnings
@@ -358,7 +360,7 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
   # Checks each archive's SBOM, bundled C libraries included, against known
-  # vulnerabilities that already have a fix. security.yml repeats this weekly
+  # vulnerabilities that already have a fix. security.yml repeats this daily
   # for the latest release.
   sbom-scan:
     needs: [build, static-linux]
@@ -374,4 +376,6 @@ jobs:
           path: sboms
           merge-multiple: true
       - name: Scan with Grype
-        run: sh scripts/scan-sboms.sh sboms
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          sh scripts/scan-sboms.sh sboms "$version"
