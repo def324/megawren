@@ -116,7 +116,9 @@ megawren put ./reports/*.csv /Reports
 
 With one path, `get` downloads here and `put` uploads to `/`. With two or more paths, the last one is the destination directory. It must already exist. Files and folders can travel together in one command.
 
-A file that's already at the destination with the same size and modified time counts as done. Run the same command again to finish an interrupted transfer, and only the missing files move. A different file with the same name is skipped. Downloads replace it only if you pass `--overwrite`, and uploads never replace it. An item that can't be transferred is also skipped, such as a link, a special file, or a name with control characters. Megawren lists each skipped item with the reason, the rest of the transfer continues, and the command exits with an error. If a batch fails, completed files stay in place and the command exits with an error. To download a public link, see [Download a MEGA link](#download-a-mega-link).
+By default, a file at the destination with the same size and modified time counts as done. Run the command again to finish an interrupted transfer. Other files with the same name are skipped. Use `get --overwrite` to download all requested files again, even when size and modified time match. Uploads never replace existing files.
+
+Megawren skips items it can't transfer, such as links, special files, or names with control characters. It lists each skipped item with the reason, continues the transfer, and exits with an error. If a batch fails, completed files stay in place. To download a public link, see [Download a MEGA link](#download-a-mega-link).
 
 Organize files in MEGA the same way:
 
@@ -156,7 +158,7 @@ megawren get 'https://mega.nz/folder/…#…' ./downloads
 - A link to a file or folder inside a shared folder downloads only that item.
 - If the key was sent separately from the link, Megawren asks for it.
 - For a password-protected link (`#P!`), Megawren asks for the password.
-- Run the same command again to finish an interrupted download. Files already there are skipped.
+- Run the command again without `--overwrite` to resume an interrupted download.
 
 Album links aren't supported. Download one link per command.
 

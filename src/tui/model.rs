@@ -147,7 +147,7 @@ impl JobView {
                 "Fix or rename them, then upload again. Files already in MEGA won’t upload twice."
             }
             Direction::Download => {
-                "Rename them, or allow replacing files, then download again. Files already here won’t download twice."
+                "Rename them and retry, or allow replacement to download all files again."
             }
         }
     }

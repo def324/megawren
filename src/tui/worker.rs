@@ -973,13 +973,13 @@ impl<'a, R: Remote> Engine<'a, R> {
                         !job.published.contains(&local.identity),
                         "Two cloud items map to the same local name"
                     );
-                    // Like rsync and rclone, a file with the same size and
-                    // modified time is already here, so running a download
-                    // again finishes what an earlier one left undone.
+                    // Resume by size and time unless the user explicitly
+                    // requests replacement. Matching metadata can hide edits.
                     let reason = if entry.folder {
                         (!local.directory)
                             .then_some("a file with this name is already on this computer")
-                    } else if local.file
+                    } else if !overwrite
+                        && local.file
                         && local.size == entry.size
                         && local.modified == entry.modified
                     {
@@ -1621,7 +1621,7 @@ pub(super) fn cli(remote: &mut Backend, command: Command) -> Result<()> {
                         Direction::Upload =>
                             "Fix or rename them, then run the command again. Files already in MEGA won’t upload twice.",
                         Direction::Download =>
-                            "Rename them, or pass --overwrite to replace files, then run the command again. Files already here won’t download twice.",
+                            "Rename them and retry, or pass --overwrite to download all files again.",
                     }
                 );
             }
@@ -2502,6 +2502,36 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn overwrite_replaces_different_contents_with_matching_size_and_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let destination = tmp.path().canonicalize().unwrap();
+        let local = destination.join("test.txt");
+        fs::write(&local, b"olddata").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&local)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        let shared = shared();
+        let mut remote = Fake::default();
+        let mut engine = Engine::new(&mut remote, shared.clone());
+        engine.command(Command::Download {
+            entry: entry(2),
+            destination,
+            overwrite: true,
+        });
+        for _ in 0..10 {
+            engine.remote.complete = true;
+            tick_with_disk(&mut engine);
+        }
+        let job = &snapshot(&shared).jobs[0];
+        assert_eq!(job.state, JobState::Complete, "{:?}", job.error);
+        assert_eq!((job.files, job.present, job.skipped), (1, 0, 0));
+        assert_eq!(fs::read(local).unwrap(), b"payload");
+    }
+
     #[test]
     fn downloads_leave_unchanged_local_files_alone_and_skip_different_ones() {
         // The fake cloud file has size 7 and modified time 0.

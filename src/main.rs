@@ -67,7 +67,7 @@ enum Command {
         /// A remote path or public MEGA link downloads here. With two or more paths, the last is an existing local directory. Run without paths to be asked for them, which keeps a link's key out of shell history.
         #[arg(value_name = "PATH")]
         paths: Vec<PathBuf>,
-        /// Replace existing local files, including files inside downloaded folders.
+        /// Replace existing local files, even inside folders and when size and modified time match.
         #[arg(long)]
         overwrite: bool,
     },
