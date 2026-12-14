@@ -59,13 +59,15 @@ EOF
 
 # Alpine's static curl pulls in LGPL libraries. This build keeps only OpenSSL
 # and zlib. The SDK pins MEGA's keys, so curl needs no CA bundle.
-if [ ! -f "$prefix/lib/libcurl.a" ]; then
-    fetch https://curl.se/download/curl-8.23.0.tar.xz \
-        69cf0feafdc79fbad007cf2fc977b777ce6ccb05d01afd17b5a42f8bedbfcc342fc3a48193faa7f3eafe6800cd7d07948916e8733db1b9de60287ed06219b840 \
-        "$deps/src/curl-8.23.0.tar.xz"
-    rm -rf "$deps/src/curl-8.23.0" "$deps/build-curl"
-    xz -dc "$deps/src/curl-8.23.0.tar.xz" | tar -x -C "$deps/src"
-    cmake -S "$deps/src/curl-8.23.0" -B "$deps/build-curl" -G Ninja \
+curl_version=8.24.0
+curl_src="$deps/src/curl-$curl_version"
+if [ ! -f "$prefix/lib/libcurl.a" ] || ! pkg-config --exact-version="$curl_version" "$prefix/lib/pkgconfig/libcurl.pc"; then
+    fetch "https://curl.se/download/curl-$curl_version.tar.xz" \
+        531973c6eaaa93bb8951c8f8a9e625eead002f729fa4a9cc6dd1d57f11df1f3c4e9f24d6c494e122a876034248dce4817b67c724ac429b44707225afd30da52c \
+        "$curl_src.tar.xz"
+    rm -rf "$curl_src" "$deps/build-curl"
+    xz -dc "$curl_src.tar.xz" | tar -x -C "$deps/src"
+    cmake -S "$curl_src" -B "$deps/build-curl" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
         -DCMAKE_C_FLAGS="$map" -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
         -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_CURL_EXE=OFF \
@@ -79,7 +81,7 @@ if [ ! -f "$prefix/lib/libcurl.a" ]; then
     cmake --build "$deps/build-curl" --parallel "$jobs"
     cmake --install "$deps/build-curl"
     mkdir -p "$prefix/share/licenses"
-    cp "$deps/src/curl-8.23.0/COPYING" "$prefix/share/licenses/curl.txt"
+    cp "$curl_src/COPYING" "$prefix/share/licenses/curl.txt"
 fi
 
 # Alpine's libicudata.a is a stub that loads /usr/share/icu at run time, which a
