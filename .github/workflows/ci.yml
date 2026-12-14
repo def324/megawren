@@ -53,7 +53,10 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
-          brew install cmake pkgconf cryptopp libsodium icu4c
+          # Upgrading the runner's build tools can compile CMake from source on Intel.
+          command -v cmake || brew install cmake
+          command -v pkg-config || brew install pkgconf
+          brew install cryptopp libsodium icu4c
       # Both caches reuse results only when sources, flags and toolchain match.
       # The ccache key ends with "-sdk" because restores match by prefix, and
       # "macos-15" would otherwise also match the "macos-15-intel" cache.
