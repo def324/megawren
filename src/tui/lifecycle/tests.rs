@@ -1,12 +1,10 @@
+#[path = "../../../tests/support/pty.rs"]
+mod pty;
+
 use super::*;
+use pty::{Pty, terminal_flags};
 use std::{
-    fs::File,
-    io::{Read, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::process::CommandExt,
-    },
-    process::{Child, Command, Stdio},
+    process::Command,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -14,41 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn terminal_flags(fd: i32) -> libc::tcflag_t {
-    let mut attrs = std::mem::MaybeUninit::<libc::termios>::uninit();
-    assert_eq!(unsafe { libc::tcgetattr(fd, attrs.as_mut_ptr()) }, 0);
-    unsafe { attrs.assume_init() }.c_lflag & (libc::ECHO | libc::ICANON | libc::ISIG)
-}
-struct Pty {
-    master: File,
-    observer: File,
-    child: Child,
-    output: Vec<u8>,
-}
 impl Pty {
     fn new(mode: &str, fixture: &std::path::Path) -> Self {
-        let (mut master, mut slave) = (-1, -1);
-        let mut size = libc::winsize {
-            ws_row: 28,
-            ws_col: 110,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        assert_eq!(
-            unsafe {
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::addr_of_mut!(size),
-                )
-            },
-            0
-        );
-        let master = unsafe { File::from_raw_fd(master) };
-        let slave = unsafe { File::from_raw_fd(slave) };
-        assert_ne!(terminal_flags(slave.as_raw_fd()) & libc::ECHO, 0);
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.args([
             "--ignored",
@@ -57,116 +22,13 @@ impl Pty {
             "--nocapture",
         ])
         .env("MEGAWREN_UI_TEST_CASE", mode)
-        .env("MEGAWREN_UI_TEST_DIR", fixture)
-        .stdin(Stdio::from(slave.try_clone().unwrap()))
-        .stdout(Stdio::from(slave.try_clone().unwrap()))
-        .stderr(Stdio::from(slave.try_clone().unwrap()));
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let child = cmd.spawn().unwrap();
-        Self {
-            master,
-            observer: slave,
-            child,
-            output: Vec::new(),
-        }
-    }
-    fn until(&mut self, needle: &str) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !String::from_utf8_lossy(&self.output).contains(needle) {
-            assert!(
-                Instant::now() < deadline,
-                "Timed out waiting for {needle}; output: {}",
-                String::from_utf8_lossy(&self.output)
-            );
-            let mut poll = libc::pollfd {
-                fd: self.master.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            if unsafe { libc::poll(&mut poll, 1, 100) } > 0 {
-                let mut bytes = [0u8; 4096];
-                let n = self.master.read(&mut bytes).unwrap();
-                assert!(n > 0, "PTY closed before prompt");
-                self.output.extend_from_slice(&bytes[..n]);
-            }
-        }
-    }
-    fn type_bytes(&mut self, bytes: &[u8]) {
-        self.master.write_all(bytes).unwrap();
-    }
-    fn signal(&self) {
-        assert_eq!(unsafe { libc::kill(self.child.id() as _, libc::SIGINT) }, 0);
-    }
-    fn finish(&mut self, code: i32) {
-        // Instrumented children also write their LLVM profiles before exiting.
-        // Keep the usual responsiveness check for ordinary test runs.
-        let timeout = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
-            Duration::from_secs(15)
+        .env("MEGAWREN_UI_TEST_DIR", fixture);
+        let confirmation = if mode == "force" {
+            "Interrupted; private working files"
         } else {
-            Duration::from_secs(3)
+            "Terminal restored"
         };
-        let deadline = Instant::now() + timeout;
-        loop {
-            let mut poll = libc::pollfd {
-                fd: self.master.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            if unsafe { libc::poll(&mut poll, 1, 10) } > 0 && poll.revents & libc::POLLIN != 0 {
-                let mut bytes = [0u8; 4096];
-                if let Ok(n) = self.master.read(&mut bytes) {
-                    self.output.extend_from_slice(&bytes[..n]);
-                }
-            }
-            if let Some(status) = self.child.try_wait().unwrap() {
-                assert_eq!(status.code(), Some(code));
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "Terminal child did not exit with code {code} within {timeout:?}. Output: {}",
-                String::from_utf8_lossy(&self.output)
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        // The child asserts restoration before exit. macOS may invalidate the
-        // slave's termios as the controlling session exits, so checking it here
-        // can return EIO despite correct restoration.
-        let output = String::from_utf8_lossy(&self.output);
-        assert!(
-            output.contains("Terminal restored")
-                || output.contains("Interrupted; private working files"),
-            "No restoration confirmation: {output}"
-        );
-    }
-}
-impl Drop for Pty {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        // Close the PTY before reaping: a macOS session leader can be waiting
-        // for terminal teardown while the parent still holds the master open.
-        if let Ok(null) = File::open("/dev/null") {
-            drop(std::mem::replace(&mut self.master, null));
-        }
-        if let Ok(null) = File::open("/dev/null") {
-            drop(std::mem::replace(&mut self.observer, null));
-        }
-        for _ in 0..20 {
-            if self.child.try_wait().ok().flatten().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        Self::spawn(cmd, Some((28, 110)), confirmation)
     }
 }
 
@@ -393,17 +255,7 @@ fn forced_exit_during_cleanup_keeps_the_existing_snapshot() {
     let deadline = Instant::now() + Duration::from_secs(3);
     while !fixture.path().join("closing").exists() {
         assert!(Instant::now() < deadline);
-        let mut poll = libc::pollfd {
-            fd: p.master.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        if unsafe { libc::poll(&mut poll, 1, 10) } > 0 && poll.revents & libc::POLLIN != 0 {
-            let mut bytes = [0u8; 4096];
-            if let Ok(n) = p.master.read(&mut bytes) {
-                p.output.extend_from_slice(&bytes[..n]);
-            }
-        }
+        assert!(p.read_output(10), "Terminal closed before cleanup");
     }
     p.signal();
     p.finish(130);
