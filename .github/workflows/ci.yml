@@ -379,6 +379,12 @@ jobs:
           pattern: megawren-*
           path: sboms
           merge-multiple: true
+      - name: Verify archive, package and SBOM checksums
+        working-directory: sboms
+        run: |
+          for payload in *.tar.gz *.deb *.rpm *.cdx.json; do
+            sha256sum "$payload" | cmp - "$payload.sha256"
+          done
       - name: Scan with Grype
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
