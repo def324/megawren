@@ -5,7 +5,7 @@
 #   docker run --rm -v "$PWD:/work/megawren" -w /work/megawren alpine:3.24 \
 #       sh scripts/build-static-linux.sh
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 owner=$(stat -c %u:%g "$root")
 trap 'chown -R "$owner" "$root/target" 2>/dev/null || true' EXIT
 deps="$root/target/static-deps"
@@ -17,9 +17,11 @@ cache="$root/target/static-cache"
 export CCACHE_DIR="$cache/ccache" CARGO_HOME="$cache/cargo" RUSTUP_HOME="$cache/rustup"
 export CARGO_INCREMENTAL=0
 
+# Require Alpine's fix for CVE-2026-119586 even on a lagging mirror.
 apk add --no-cache bash build-base cmake samurai pkgconf perl python3 git rsync \
     linux-headers rustup unzip xz ccache \
-    openssl-dev openssl-libs-static sqlite-dev sqlite-static icu icu-dev icu-static icu-data-en \
+    openssl-dev openssl-libs-static sqlite-dev 'sqlite-static>=3.54.1-r1' \
+    icu icu-dev icu-static icu-data-en \
     libsodium-dev libsodium-static zlib-dev zlib-static
 # The checkout belongs to the host user. The SDK script reads its submodule.
 git config --global --add safe.directory '*'
@@ -116,6 +118,9 @@ PATH="$CARGO_HOME/bin:$PATH"
 cargo install --locked --version 0.7.7 cargo-auditable
 # build.rs links the C++ runtime statically, so cc must not add it dynamically.
 export CXXSTDLIB=
+# Cargo's cache doesn't track Alpine library revisions. Relink Megawren and
+# its tests against the libraries listed in this build's SBOM, keeping crates cached.
+"$root/scripts/cargo.sh" clean --package megawren --locked
 "$root/scripts/cargo.sh" auditable build --release --locked
 # The 64-byte stub would mean ICU data is missing from the binary.
 size=$(nm -S "$root/target/release/megawren" | awk -v s="${icu}_dat" '$4 == s {print $2}')

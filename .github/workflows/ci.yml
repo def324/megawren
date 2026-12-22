@@ -89,7 +89,7 @@ jobs:
           bin/megawren status
       - name: Lint shell scripts
         if: runner.os == 'Linux'
-        run: shellcheck -s sh install.sh scripts/test-install.sh scripts/build-linux-packages.sh scripts/scan-sboms.sh scripts/release-provenance.sh
+        run: shellcheck -s sh install.sh scripts/test-install.sh scripts/build-linux-packages.sh scripts/build-static-linux.sh scripts/scan-sboms.sh scripts/release-provenance.sh
       # install.sh installs the static archives on Linux, so it is tested there.
       - name: Test install.sh
         if: runner.os == 'macOS'
@@ -297,9 +297,10 @@ jobs:
         with:
           name: megawren-static-${{ matrix.runner }}
           path: target/dist/
-  # Multi-arch image around the static binaries. Only version tags push it.
+  # Version tags publish the image. Wait for the binaries' checks and scans
+  # before updating the version and latest tags on the registry.
   container:
-    needs: static-linux
+    needs: [static-linux, sbom-scan, coverage, asan]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
