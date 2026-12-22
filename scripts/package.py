@@ -280,10 +280,12 @@ def main():
             tar.add(root, arcname=name, filter=public_owner)
         artifact = dist / archive.name
         archive.replace(artifact)
-    with artifact.open("rb") as stream:
-        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-    (dist / (artifact.name + ".sha256")).write_text(f"{checksum}  {artifact.name}\n")
-    sbom(dist / f"{name}.cdx.json", version, host, metadata["packages"])
+    inventory = dist / f"{name}.cdx.json"
+    sbom(inventory, version, host, metadata["packages"])
+    for payload in (artifact, inventory):
+        with payload.open("rb") as stream:
+            checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+        (dist / (payload.name + ".sha256")).write_text(f"{checksum}  {payload.name}\n")
     print(artifact)
 
 
