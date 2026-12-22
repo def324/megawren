@@ -108,7 +108,14 @@ impl Pty {
         assert_eq!(unsafe { libc::kill(self.child.id() as _, libc::SIGINT) }, 0);
     }
     fn finish(&mut self, code: i32) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        // Instrumented children also write their LLVM profiles before exiting.
+        // Keep the usual responsiveness check for ordinary test runs.
+        let timeout = if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            Duration::from_secs(15)
+        } else {
+            Duration::from_secs(3)
+        };
+        let deadline = Instant::now() + timeout;
         loop {
             let mut poll = libc::pollfd {
                 fd: self.master.as_raw_fd(),
@@ -127,7 +134,7 @@ impl Pty {
             }
             assert!(
                 Instant::now() < deadline,
-                "Prompt did not exit after Ctrl-C; output: {}",
+                "Terminal child did not exit with code {code} within {timeout:?}. Output: {}",
                 String::from_utf8_lossy(&self.output)
             );
             std::thread::sleep(Duration::from_millis(20));
