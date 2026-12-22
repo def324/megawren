@@ -560,9 +560,13 @@ fn live_public_links() -> Result<()> {
             "Item link downloaded more than the item"
         );
 
+        // The folder name is public. Draw independent bytes for the link password.
+        let mut secret = Zeroizing::new([0u8; 16]);
+        getrandom::fill(secret.as_mut()).map_err(|_| anyhow::anyhow!("Entropy unavailable"))?;
+        let link_password = Zeroizing::new(format!("{:032x}", u128::from_be_bytes(*secret)));
         remote
             .api()
-            .protect_link(&folder_link, "correct horse", true)?;
+            .protect_link(&folder_link, &link_password, true)?;
         remote.wait()?;
         let protected = Zeroizing::new(remote.api().result_link()?);
         let link::Parsed::Protected(protected) = link::parse(&protected)? else {
@@ -570,7 +574,7 @@ fn live_public_links() -> Result<()> {
         };
         let (dest, _) = fetch(Public::Protected {
             link: protected.clone(),
-            password: Zeroizing::new("correct horse".into()),
+            password: link_password,
         })?;
         tree(&dest)?;
         let wrong = fetch(Public::Protected {
