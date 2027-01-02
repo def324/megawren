@@ -17,10 +17,10 @@ cache="$root/target/static-cache"
 export CCACHE_DIR="$cache/ccache" CARGO_HOME="$cache/cargo" RUSTUP_HOME="$cache/rustup"
 export CARGO_INCREMENTAL=0
 
-# Require Alpine's fix for CVE-2026-119586 even on a lagging mirror.
+# Require Alpine's fixes for CVE-2026-154739 and CVE-2026-154740 even on a lagging mirror.
 apk add --no-cache bash build-base cmake samurai pkgconf perl python3 git rsync \
     linux-headers rustup unzip xz ccache \
-    openssl-dev openssl-libs-static sqlite-dev 'sqlite-static>=3.54.1-r1' \
+    openssl-dev openssl-libs-static sqlite-dev 'sqlite-static>=3.54.1-r2' \
     icu icu-dev icu-static icu-data-en \
     libsodium-dev libsodium-static zlib-dev zlib-static
 # The checkout belongs to the host user. The SDK script reads its submodule.

@@ -1,6 +1,6 @@
 # Third-party notices
 
-The official MEGA SDK is distributed under the [BSD 2-Clause License](https://github.com/meganz/sdk/blob/8576e539c973fb718951ce7e0f36025b3f39833b/LICENSE). The SDK and other dependencies retain their own licenses.
+The official MEGA SDK is distributed under the [BSD 2-Clause License](https://github.com/meganz/sdk/blob/f9ca0dc74d922ce7925449bed3bc1941824c79c3/LICENSE). The SDK and other dependencies retain their own licenses.
 
 The statically linked Linux archives (`linux-musl`) also contain OpenSSL, curl, Crypto++, ICU, SQLite, libsodium, zlib and the musl C library. Their licenses are in each archive's `licenses` folder. SQLite is in the public domain.
 

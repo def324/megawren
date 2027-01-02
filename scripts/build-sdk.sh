@@ -4,7 +4,7 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 sdk=${MEGAWREN_SDK_SOURCE:-"$root/vendor/mega"}
 # Package managers can supply their own checksum-verified SDK source archive.
 if [ -z "${MEGAWREN_SDK_SOURCE:-}" ]; then
-    sdk_commit=8576e539c973fb718951ce7e0f36025b3f39833b
+    sdk_commit=f9ca0dc74d922ce7925449bed3bc1941824c79c3
     if [ ! -e "$sdk/.git" ] || [ "$(git -C "$sdk" rev-parse HEAD)" != "$sdk_commit" ]; then
         echo 'SDK revision mismatch; restore the pinned submodule.' >&2
         exit 1
