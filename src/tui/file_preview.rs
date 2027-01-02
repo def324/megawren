@@ -55,7 +55,8 @@ fn image_protocol(image: image::DynamicImage) -> PreviewImage {
         if getrandom::fill(&mut bytes).is_ok() {
             let id = u32::from_ne_bytes(bytes).max(1);
             kitty = Some(id);
-            StatefulProtocolType::Kitty(StatefulKitty::new(id, false, false))
+            // Send pixels inline. The terminal may be on the other end of SSH.
+            StatefulProtocolType::Kitty(StatefulKitty::new(id, false, false, false))
         } else {
             StatefulProtocolType::Halfblocks(Halfblocks::default())
         }
